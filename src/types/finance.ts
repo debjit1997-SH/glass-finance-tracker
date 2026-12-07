@@ -112,6 +112,7 @@ export interface AccountTransfer {
   amount: number;
   reason: string;
   status: 'Pending' | 'Completed';
+  savingsGoalId?: string;
   notes?: string;
 }
 
@@ -148,6 +149,7 @@ export interface SavingsGoal {
   targetAmount: number;
   targetDate: string; // YYYY-MM-DD
   currentSaved: number;
+  linkedAccountId?: string;
   category: string;
   icon: string;
   color: string;
@@ -155,6 +157,18 @@ export interface SavingsGoal {
 }
 
 export type BillFrequency = 'Monthly' | 'Quarterly' | 'Yearly';
+export type RecurringRenewalStatus = 'Pending' | 'Paid' | 'Unpaid' | 'Skipped';
+
+export interface RecurringRenewal {
+  dueDate: string;
+  amount: number;
+  status: RecurringRenewalStatus;
+}
+
+export interface RecurringRenewalHistory {
+  anchorDate: string;
+  renewals: RecurringRenewal[];
+}
 
 export interface RecurringBill {
   templateEnabled?: boolean;
@@ -168,6 +182,7 @@ export interface RecurringBill {
   accountId: string;
   autoRenew: boolean;
   notes?: string;
+  renewalHistory?: RecurringRenewalHistory;
 }
 
 export interface TaxSavingItem {

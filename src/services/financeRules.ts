@@ -1,4 +1,8 @@
-import type { CreditCardBill, EmiLoan } from '../types/finance';
+import type { Account, CreditCardBill, EmiLoan } from '../types/finance';
+
+export function isGoalFundingAccount(account: Account): boolean {
+  return !account.isArchived && account.type !== 'credit_card';
+}
 
 export function localDate(date = new Date()): string {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;

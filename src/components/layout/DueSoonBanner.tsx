@@ -1,28 +1,26 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useFinance } from '../../context/FinanceContext';
-import { AlertCircle, Clock, CheckCircle2, ChevronRight, Bell } from 'lucide-react';
+import { AlertCircle, Clock, CheckCircle2, Bell } from 'lucide-react';
 import { GlassCard } from '../ui/GlassCard';
+import type { DueSoonItem } from '../../types/finance';
+
+const dueItemKey = ({ source, id, dueDate }: DueSoonItem) => `${source}-${id}-${dueDate}`;
 
 export const DueSoonBanner: React.FC = () => {
-  const { dueSoonItems, markExpensePaid, markEmiPaid, markRecurringBillPaid, settings } =
+  const { dueSoonItems, markExpensePaid, markEmiPaid, setRecurringBillStatus, settings } =
     useFinance();
+  const [savingKey, setSavingKey] = useState<string | null>(null);
+  const [paymentError, setPaymentError] = useState('');
 
   if (dueSoonItems.length === 0) {
     return (
-      <GlassCard className="p-4 flex items-center justify-between border-emerald-500/20 bg-emerald-950/20 mb-6">
-        <div className="flex items-center gap-3">
-          <div className="p-2 rounded-xl bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
-            <CheckCircle2 className="w-5 h-5" />
-          </div>
-          <div>
-            <h4 className="text-sm font-semibold text-emerald-200">All Clear on Upcoming Dues!</h4>
-            <p className="text-xs text-slate-400">
-              No pending expenses, EMIs, or recurring subscriptions due within the next 3 days.
-            </p>
-          </div>
+      <GlassCard className="flex items-center gap-3 p-4">
+        <div className="grid size-9 shrink-0 place-items-center rounded-xl border border-[color:var(--accent-border)] bg-[color:var(--accent-soft)] text-[color:var(--accent)]">
+          <CheckCircle2 size={18} aria-hidden="true" />
         </div>
-        <div className="text-xs font-medium text-emerald-400/80 bg-emerald-500/10 px-3 py-1.5 rounded-lg border border-emerald-500/20">
-          Clean Runway
+        <div>
+          <p className="text-sm font-semibold">No payments due soon</p>
+          <p className="mt-0.5 text-xs text-slate-400">No unpaid expenses, EMIs or subscriptions are due in the next three days.</p>
         </div>
       </GlassCard>
     );
@@ -31,13 +29,21 @@ export const DueSoonBanner: React.FC = () => {
   const overdueCount = dueSoonItems.filter((i) => i.isOverdue).length;
 
   const handleQuickPay = async (item: (typeof dueSoonItems)[0]) => {
-    if (item.source === 'Expense') {
-      await markExpensePaid(item.id);
-    } else if (item.source === 'EMI') {
-      const targetMonth = item.dueDate ? item.dueDate.slice(0, 7) : undefined;
-      await markEmiPaid(item.id, targetMonth);
-    } else if (item.source === 'RecurringBill') {
-      await markRecurringBillPaid(item.id);
+    setPaymentError('');
+    setSavingKey(dueItemKey(item));
+    try {
+      if (item.source === 'Expense') {
+        await markExpensePaid(item.id);
+      } else if (item.source === 'EMI') {
+        const targetMonth = item.dueDate ? item.dueDate.slice(0, 7) : undefined;
+        await markEmiPaid(item.id, targetMonth);
+      } else if (item.source === 'RecurringBill') {
+        await setRecurringBillStatus(item.id, item.dueDate.slice(0, 7), 'Paid');
+      }
+    } catch (error) {
+      setPaymentError(error instanceof Error ? error.message : 'Could not update the payment status.');
+    } finally {
+      setSavingKey(null);
     }
   };
 
@@ -90,6 +96,8 @@ export const DueSoonBanner: React.FC = () => {
         )}
       </div>
 
+      {paymentError && <p role="alert" className="mb-3 text-sm text-rose-300">{paymentError}</p>}
+
       {/* Due Items List */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
         {dueSoonItems.map((item) => {
@@ -118,7 +126,7 @@ export const DueSoonBanner: React.FC = () => {
 
           return (
             <div
-              key={`${item.source}-${item.id}`}
+              key={dueItemKey(item)}
               className="p-3 rounded-xl bg-slate-900/60 border border-white/10 hover:border-white/25 transition-all flex flex-col justify-between gap-2"
             >
               <div className="flex items-start justify-between gap-2">
@@ -155,10 +163,12 @@ export const DueSoonBanner: React.FC = () => {
                 </span>
                 <button
                   onClick={() => handleQuickPay(item)}
+                  disabled={savingKey !== null}
+                  title={item.source === 'RecurringBill' ? 'Record the payment separately in Expenses to include it in your ledger.' : undefined}
                   className="px-2.5 py-1 text-xs font-semibold rounded-lg bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30 border border-emerald-500/40 transition-colors flex items-center gap-1"
                 >
                   <CheckCircle2 className="w-3.5 h-3.5" />
-                  Mark Paid
+                  {savingKey === dueItemKey(item) ? 'Saving…' : 'Mark Paid'}
                 </button>
               </div>
             </div>

@@ -232,7 +232,7 @@ export const BudgetVsActualPage: React.FC = () => {
                   ? 'bg-rose-500'
                   : totalPercentUsed > 80
                   ? 'bg-amber-500'
-                  : 'bg-emerald-500'
+                  : 'bg-[color:var(--accent)]'
               }`}
               style={{ width: `${Math.min(100, totalPercentUsed)}%` }}
             />
@@ -259,7 +259,7 @@ export const BudgetVsActualPage: React.FC = () => {
                 ? 'bg-rose-500 shadow-glass-glow-rose'
                 : percentUsed > 75
                 ? 'bg-amber-500'
-                : 'bg-emerald-500';
+                : 'bg-[color:var(--accent)]';
 
             return (
               <GlassCard
@@ -382,9 +382,10 @@ export const BudgetVsActualPage: React.FC = () => {
                 <button
                   key={r}
                   onClick={() => setTrendRange(r as any)}
+                  aria-pressed={trendRange === r}
                   className={`px-2.5 py-1 rounded-lg font-semibold transition-all ${
                     trendRange === r
-                      ? 'bg-purple-600 text-white shadow-sm'
+                      ? 'bg-[color:var(--accent-soft)] text-[color:var(--accent)]'
                       : 'text-slate-400 hover:text-white'
                   }`}
                 >

@@ -16,16 +16,16 @@ export const GlassCard: React.FC<GlassCardProps> = ({
 }) => {
   const glowClasses = {
     none: '',
-    emerald: 'shadow-glass-glow-emerald border-emerald-500/20',
-    indigo: 'shadow-glass-glow-indigo border-indigo-500/20',
-    purple: 'shadow-glass-glow-purple border-purple-500/20',
-    rose: 'shadow-glass-glow-rose border-rose-500/20',
-    amber: 'shadow-glass-glow-amber border-amber-500/20',
+    emerald: 'border-[#1ED760]/20',
+    indigo: 'border-indigo-400/20',
+    purple: 'border-purple-400/20',
+    rose: 'border-rose-400/20',
+    amber: 'border-amber-400/20',
   }[glow];
 
   return (
     <div
-      className={`rounded-2xl border backdrop-blur-xl transition-all duration-300 ${
+      className={`rounded-2xl ${
         interactive
           ? 'glass-card-interactive cursor-pointer'
           : 'glass-panel'

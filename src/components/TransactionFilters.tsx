@@ -41,21 +41,21 @@ export function TransactionFilters({
   accounts: { id: string; name: string }[];
 }) {
   return (
-    <div className="glass-panel rounded-2xl p-4 grid sm:grid-cols-2 xl:grid-cols-5 gap-3">
-      <label className="text-xs text-slate-400">
+    <div className="glass-panel grid gap-3 rounded-2xl p-4 sm:grid-cols-2 xl:grid-cols-5" role="group" aria-label="Transaction filters">
+      <label className="min-w-0 text-xs font-medium text-[color:var(--muted)]">
         Search
         <input
           aria-label="Search transactions"
-          className="glass-input w-full mt-1 text-sm"
+          className="glass-input mt-1 w-full text-sm"
           placeholder="Name or note…"
           value={value.query}
           onChange={(e) => onChange({ ...value, query: e.target.value })}
         />
       </label>
-      <label className="text-xs text-slate-400">
+      <label className="min-w-0 text-xs font-medium text-[color:var(--muted)]">
         Account
         <select
-          className="glass-input w-full mt-1 text-sm"
+          className="glass-input mt-1 w-full text-sm"
           value={value.account}
           onChange={(e) => onChange({ ...value, account: e.target.value })}
         >
@@ -67,27 +67,28 @@ export function TransactionFilters({
           ))}
         </select>
       </label>
-      <label className="text-xs text-slate-400">
+      <label className="min-w-0 text-xs font-medium text-[color:var(--muted)]">
         From
         <input
           type="date"
-          className="glass-input w-full mt-1 text-sm"
+          className="glass-input mt-1 min-w-0 w-full text-sm"
           value={value.from}
           onChange={(e) => onChange({ ...value, from: e.target.value })}
         />
       </label>
-      <label className="text-xs text-slate-400">
+      <label className="min-w-0 text-xs font-medium text-[color:var(--muted)]">
         To
         <input
           type="date"
-          className="glass-input w-full mt-1 text-sm"
+          className="glass-input mt-1 min-w-0 w-full text-sm"
           value={value.to}
           onChange={(e) => onChange({ ...value, to: e.target.value })}
         />
       </label>
-      <label className="text-sm flex items-center gap-2 pt-4">
+      <label className="flex min-h-10 items-center gap-2 self-end text-sm">
         <input
           type="checkbox"
+          className="size-4 accent-[var(--accent)]"
           checked={value.allMonths}
           onChange={(e) => onChange({ ...value, allMonths: e.target.checked })}
         />

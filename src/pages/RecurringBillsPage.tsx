@@ -5,22 +5,35 @@ import { GlassCard } from '../components/ui/GlassCard';
 import { GlassModal } from '../components/ui/GlassModal';
 import { GlassDatePicker } from '../components/ui/GlassDatePicker';
 import { StatCardSkeleton, AccountCardSkeleton } from '../components/ui/GlassSkeleton';
-import { RecurringBill } from '../types/finance';
+import { getRecurringBillRenewal } from '../services/recurringBills';
+import type { RecurringBill, RecurringRenewalStatus } from '../types/finance';
 import {
   Repeat,
   Plus,
   Calendar,
-  CheckCircle2,
   Trash2,
   Edit2,
   Wallet,
-  Clock,
-  Zap,
 } from 'lucide-react';
 
 interface RecurringBillsPageProps {
   onOpenAddRecurring: () => void;
 }
+
+const renewalStyles = {
+  Pending: 'bg-amber-400/10 text-amber-300',
+  Unpaid: 'bg-rose-400/10 text-rose-300',
+  Paid: 'bg-[color:var(--accent-soft)] text-[color:var(--accent)]',
+  Skipped: 'bg-[color:var(--surface-soft)] text-[color:var(--muted)]',
+  Unrecorded: 'bg-[color:var(--surface-soft)] text-[color:var(--muted)]',
+};
+
+const renewalDescriptions: Record<RecurringRenewalStatus, string> = {
+  Pending: 'This renewal is due when its scheduled date arrives.',
+  Unpaid: 'This renewal stays due until you mark it paid or skipped.',
+  Paid: 'Record the payment separately in Expenses to include it in your ledger.',
+  Skipped: 'This month’s renewal is skipped. Later months follow the usual schedule.',
+};
 
 export const RecurringBillsPage: React.FC<RecurringBillsPageProps> = ({
   onOpenAddRecurring,
@@ -28,21 +41,40 @@ export const RecurringBillsPage: React.FC<RecurringBillsPageProps> = ({
   const {
     recurringBills: allRecurringBills,
     accounts,
-    budgetCategories,
     updateRecurringBill,
     deleteRecurringBill,
-    markRecurringBillPaid,
+    setRecurringBillStatus,
+    selectedMonth,
     settings,
     isStoreLoading,
   } = useFinance();
 
   const [editingBill, setEditingBill] = useState<RecurringBill | null>(null);
+  const [statusEdit, setStatusEdit] = useState<{
+    billId: string;
+    month: string;
+    status: RecurringRenewalStatus | '';
+  } | null>(null);
+  const [statusSaving, setStatusSaving] = useState(false);
+  const [statusError, setStatusError] = useState('');
 
   const accountMap = new Map<string, string>();
   accounts.forEach((a) => accountMap.set(a.id, a.name));
 
   // Compute monthly normalized expense
   const recurringBills = allRecurringBills.filter(b => !b.templateEnabled);
+  const billingMonth = new Date(`${selectedMonth}-01T00:00:00`).toLocaleDateString('en-IN', {
+    month: 'long',
+    year: 'numeric',
+  });
+  const monthlyBills = recurringBills.map((bill) => ({
+    bill,
+    renewal: getRecurringBillRenewal(bill, selectedMonth),
+  }));
+  const unpaid = monthlyBills.filter(({ renewal }) => renewal?.status === 'Unpaid');
+  const unpaidTotal = unpaid.reduce((sum, { renewal }) => sum + (renewal?.amount ?? 0), 0);
+  const statusBill = statusEdit && recurringBills.find(({ id }) => id === statusEdit.billId);
+  const editingRenewal = statusEdit && statusBill && getRecurringBillRenewal(statusBill, statusEdit.month);
   const monthlyNormalizedTotal = recurringBills.reduce((sum, b) => {
     if (b.frequency === 'Monthly') return sum + b.amount;
     if (b.frequency === 'Yearly') return sum + b.amount / 12;
@@ -51,6 +83,22 @@ export const RecurringBillsPage: React.FC<RecurringBillsPageProps> = ({
   }, 0);
 
   const yearlyTotal = monthlyNormalizedTotal * 12;
+
+  const handleStatusSubmit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!statusEdit?.status || statusSaving) return;
+
+    setStatusError('');
+    setStatusSaving(true);
+    try {
+      await setRecurringBillStatus(statusEdit.billId, statusEdit.month, statusEdit.status);
+      setStatusEdit(null);
+    } catch (error) {
+      setStatusError(error instanceof Error ? error.message : 'Could not save the renewal status.');
+    } finally {
+      setStatusSaving(false);
+    }
+  };
 
   const handleEditSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -83,7 +131,6 @@ export const RecurringBillsPage: React.FC<RecurringBillsPageProps> = ({
 
   return (
     <div className="space-y-6 animate-in fade-in duration-300">
-      <RecurringTemplates/>
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
@@ -92,7 +139,7 @@ export const RecurringBillsPage: React.FC<RecurringBillsPageProps> = ({
             Recurring Bills &amp; Subscriptions
           </h2>
           <p className="text-xs text-slate-400 mt-0.5">
-            Streaming, cloud services, gym memberships, and utility subscriptions feeding Due Soon alerts
+            Track renewals and payment status for {billingMonth}.
           </p>
         </div>
 
@@ -133,25 +180,29 @@ export const RecurringBillsPage: React.FC<RecurringBillsPageProps> = ({
           <div className="text-[11px] text-slate-400 mt-0.5">Projected 12-month outflow</div>
         </GlassCard>
 
-        <GlassCard glow="indigo" className="p-4 border-indigo-500/20">
-          <div className="text-xs font-semibold uppercase tracking-wider text-indigo-400">
-            Due Soon Automation
+        <GlassCard className="p-4">
+          <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+            Unpaid in {billingMonth}
           </div>
-          <div className="text-2xl font-bold text-indigo-300 mt-1">Automated</div>
+          <div className={`mt-1 text-2xl font-bold tabular-nums ${unpaid.length ? 'text-rose-300' : ''}`}>
+            {settings.currency}{unpaidTotal.toLocaleString('en-IN')}
+          </div>
           <div className="text-[11px] text-slate-400 mt-0.5">
-            Surfaces in Dashboard banner within 3 days
+            {unpaid.length} marked unpaid
           </div>
         </GlassCard>
       </div>
 
       {/* Subscriptions Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        {recurringBills.map((bill) => {
+        {monthlyBills.map(({ bill, renewal }) => {
           const accountName = accountMap.get(bill.accountId) || 'Unknown Account';
 
           return (
             <GlassCard
               key={bill.id}
+              role="group"
+              aria-label={bill.name}
               className="p-5 flex flex-col justify-between relative overflow-hidden group"
             >
               <div>
@@ -195,26 +246,53 @@ export const RecurringBillsPage: React.FC<RecurringBillsPageProps> = ({
                     </span>
                   </div>
                 </div>
+                <div className="mt-4 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-xs font-medium">{billingMonth}</p>
+                    {renewal && renewal.status !== 'Unrecorded' && (
+                      <p className="mt-0.5 text-xs tabular-nums text-slate-400">Due {renewal.dueDate}</p>
+                    )}
+                  </div>
+                  {renewal ? (
+                    <span className={`rounded-full px-2.5 py-1 text-xs font-medium ${renewalStyles[renewal.status]}`}>
+                      {renewal.status}
+                    </span>
+                  ) : (
+                    <span className="text-xs text-slate-400">No renewal scheduled</span>
+                  )}
+                </div>
               </div>
 
-              <div className="mt-4 pt-3 border-t border-white/5 flex items-center justify-between">
-                <button
-                  title="Advance the due date only; does not record a payment or expense"
-                  onClick={() => markRecurringBillPaid(bill.id)}
-                  className="px-2.5 py-1 text-xs font-semibold rounded-lg bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30 border border-emerald-500/40 transition-colors flex items-center gap-1"
-                >
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  Advance renewal
-                </button>
-
-                <div className="flex items-center gap-1">
+              <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-white/5 pt-3">
+                {renewal && (
                   <button
+                    type="button"
+                    onClick={() => {
+                      setStatusError('');
+                      setStatusEdit({
+                        billId: bill.id,
+                        month: selectedMonth,
+                        status: renewal.status === 'Unrecorded' ? '' : renewal.status,
+                      });
+                    }}
+                    className="glass-btn-secondary rounded-full px-3 py-2 text-xs font-semibold"
+                  >
+                    Update renewal status
+                  </button>
+                )}
+
+                <div className="ml-auto flex items-center gap-1">
+                  <button
+                    type="button"
+                    aria-label={`Edit ${bill.name}`}
                     onClick={() => setEditingBill(bill)}
                     className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition-colors"
                   >
                     <Edit2 className="w-3.5 h-3.5" />
                   </button>
                   <button
+                    type="button"
+                    aria-label={`Delete ${bill.name}`}
                     onClick={() => handleDelete(bill.id, bill.name)}
                     className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
                   >
@@ -226,6 +304,60 @@ export const RecurringBillsPage: React.FC<RecurringBillsPageProps> = ({
           );
         })}
       </div>
+
+      <RecurringTemplates />
+
+      {statusBill && statusEdit && editingRenewal && (
+        <GlassModal
+          isOpen
+          onClose={() => { if (!statusSaving) setStatusEdit(null); }}
+          title="Update renewal status"
+          subtitle={`${statusBill.name} · ${editingRenewal.dueDate} · ${settings.currency}${editingRenewal.amount.toLocaleString('en-IN')}`}
+        >
+          <form onSubmit={handleStatusSubmit} className="space-y-4">
+            {editingRenewal.status === 'Unrecorded' && (
+              <p className="text-sm text-slate-400">Confirm the renewal was due on this date before recording a status.</p>
+            )}
+            <label className="block text-sm font-medium">
+              Renewal status
+              <select
+                required
+                className="glass-input mt-1.5 w-full"
+                value={statusEdit.status}
+                onChange={(event) => setStatusEdit({ ...statusEdit, status: event.target.value as RecurringRenewalStatus })}
+                disabled={statusSaving}
+              >
+                <option value="" disabled>Choose a status</option>
+                <option value="Paid">Paid</option>
+                <option value="Unpaid">Unpaid</option>
+                <option value="Skipped">Skipped</option>
+                <option value="Pending">Pending</option>
+              </select>
+            </label>
+            {statusEdit.status && (
+              <p className="text-sm text-slate-400">{renewalDescriptions[statusEdit.status]}</p>
+            )}
+            {statusError && <p role="alert" className="text-sm text-rose-300">{statusError}</p>}
+            <div className="flex justify-end gap-2 border-t border-white/10 pt-4">
+              <button
+                type="button"
+                onClick={() => setStatusEdit(null)}
+                disabled={statusSaving}
+                className="glass-btn-secondary rounded-xl px-4 py-2 text-sm"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={statusSaving || !statusEdit.status || statusEdit.status === editingRenewal.status}
+                className="glass-btn-primary rounded-xl px-4 py-2 text-sm"
+              >
+                {statusSaving ? 'Saving…' : 'Save status'}
+              </button>
+            </div>
+          </form>
+        </GlassModal>
+      )}
 
       {/* Edit Bill Modal */}
       {editingBill && (

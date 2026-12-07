@@ -34,6 +34,12 @@ Card and loan event payments are tracking-only and do not generate bank transfer
 
 Templates use “Prepare this month” to create pending entries in a batch; this is not an unattended scheduler. Existing subscriptions are not silently converted to templates. Existing card/bill rows retain their original shared tab; legacy matches still require owner review.
 
+In **Savings Goals**, edit a goal to choose its linked account. When funding a goal, choosing a source account records one transfer to the linked account. Goal progress on the dashboard includes the manually saved amount and confirmed, completed transfers tagged for that goal.
+
+In **Recurring & templates**, select a reporting month to record whether a renewal is paid, unpaid or skipped. An unpaid renewal stays in the due list until corrected. Recording a renewal status updates the bill history only.
+
+Goal links, transfer tags and renewal history use a versioned suffix in the existing `Notes` cells. The app displays the text above the suffix as the user's note. When editing a note directly in Sheets, keep the suffix with its original row. These features work with the existing v2 Sheet columns.
+
 No bank-PDF import, paid AI/API or database replacement is included. Existing Google/Vercel service limits still apply.
 
 ## Added columns and tables

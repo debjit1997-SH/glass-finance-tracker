@@ -1,10 +1,16 @@
 import { useEffect, useState, type ReactNode } from 'react';
+import { ArrowRight, LockKeyhole } from 'lucide-react';
+import { AmbientBackdrop } from './layout/AmbientBackdrop';
+import { useAmbientArtwork } from './layout/useAmbientArtwork';
 import { ThemeToggle } from './layout/ThemeToggle';
-export function AuthGate({ children }: { children: ReactNode }) {
+
+export function AuthGate({ children }: { children: (signOut: () => Promise<void>) => ReactNode }) {
   const [ready, setReady] = useState(false),
     [checking, setChecking] = useState(true),
     [password, setPassword] = useState(''),
     [error, setError] = useState('');
+  const ambientStyle = useAmbientArtwork('overview');
+
   useEffect(() => {
     fetch('/api/auth', { cache: 'no-store' })
       .then(async (r) => {
@@ -15,30 +21,30 @@ export function AuthGate({ children }: { children: ReactNode }) {
       .catch((e) => setError(e.message || 'Could not check your session.'))
       .finally(() => setChecking(false));
   }, []);
+  const signOut = async () => {
+    setError('');
+    try {
+      const response = await fetch('/api/auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'logout' }),
+      });
+      if (!response.ok) throw new Error('Sign-out failed');
+      setReady(false);
+      setPassword('');
+    } catch {
+      setError('Sign-out failed. Please try again.');
+    }
+  };
+
   if (ready)
     return (
       <>
-        {children}
-        <button
-          className="glass-btn-secondary fixed bottom-3 right-3 z-40 px-3 py-2 rounded-xl text-xs"
-          onClick={async () => {
-            const response = await fetch('/api/auth', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ action: 'logout' }),
-            });
-            if (response.ok) {
-              setReady(false);
-              setPassword('');
-            } else setError('Sign-out failed; try again.');
-          }}
-        >
-          Sign out
-        </button>
+        {children(signOut)}
         {error && (
           <p
             role="alert"
-            className="fixed bottom-14 right-3 z-40 glass-panel p-3 rounded-xl"
+            className="fixed bottom-3 right-3 z-40 glass-panel p-3 rounded-xl"
           >
             {error}
           </p>
@@ -46,21 +52,19 @@ export function AuthGate({ children }: { children: ReactNode }) {
       </>
     );
   return (
-    <main className="app-shell min-h-screen flex items-center justify-center p-5">
-      <div className="ambient-texture" aria-hidden="true" />
-      <div className="glass-panel relative rounded-3xl p-8 w-full max-w-sm space-y-6">
-        <div className="flex justify-between items-center">
-          <span className="eyebrow">Your personal finance space</span>
+    <main className="app-shell sign-in-shell grid min-h-svh place-items-center" style={ambientStyle}>
+      <AmbientBackdrop activeArtwork="overview" />
+      <div className="glass-panel relative z-10 w-full max-w-sm space-y-6 rounded-3xl p-6 sm:p-8">
+        <div className="flex items-center justify-between">
+          <div className="grid size-10 place-items-center rounded-xl bg-[#1ED760]/10 text-[color:var(--accent)]">
+            <LockKeyhole className="size-5" aria-hidden="true" />
+          </div>
           <ThemeToggle />
         </div>
-        <div>
-          <h1 className="text-3xl font-bold">AuraFinance</h1>
-          <p className="text-sm text-slate-400 mt-3">
-            A calmer place for your money.
-          </p>
-        </div>
+        <h1 className="text-2xl font-semibold tracking-tight">Sign in to AuraFinance</h1>
         <form
           className="space-y-4"
+          aria-busy={checking}
           onSubmit={async (e) => {
             e.preventDefault();
             setChecking(true);
@@ -82,10 +86,11 @@ export function AuthGate({ children }: { children: ReactNode }) {
             }
           }}
         >
-          <label className="block text-sm">
+          <label className="block text-sm font-medium text-[color:var(--muted)]">
             Password
             <input
               autoComplete="current-password"
+              aria-describedby={error ? 'sign-in-error' : undefined}
               type="password"
               required
               value={password}
@@ -94,15 +99,17 @@ export function AuthGate({ children }: { children: ReactNode }) {
             />
           </label>
           {error && (
-            <p role="alert" className="text-sm text-rose-300">
+            <p id="sign-in-error" role="alert" className="text-sm text-rose-300">
               {error}
             </p>
           )}
           <button
+            type="submit"
             disabled={checking}
-            className="glass-btn-primary rounded-xl px-5 py-3 w-full"
+            className="glass-btn-primary flex w-full items-center justify-center gap-2 rounded-xl px-5 py-3 text-sm"
           >
             {checking ? 'Checking…' : 'Sign in'}
+            <ArrowRight className="size-4" aria-hidden="true" />
           </button>
         </form>
       </div>

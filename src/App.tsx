@@ -2,6 +2,8 @@ import { AuthGate } from './components/AuthGate';
 import React, { useState } from 'react';
 import { FinanceProvider, useFinance } from './context/FinanceContext';
 import { GlassNavbar } from './components/layout/GlassNavbar';
+import { AmbientBackdrop } from './components/layout/AmbientBackdrop';
+import { artworkForTab, useAmbientArtwork } from './components/layout/useAmbientArtwork';
 import { GlassSidebar, NavTab } from './components/layout/GlassSidebar';
 
 // Pages
@@ -88,19 +90,16 @@ import { AddRecurringBillModal } from './components/modals/AddRecurringBillModal
 import { AddTaxSavingModal } from './components/modals/AddTaxSavingModal';
 import { BackupModal } from './components/modals/BackupModal';
 
-import {
-  Sparkles,
-  Menu,
-  X,
-  ArrowUpRight,
-  ArrowDownLeft,
-  ArrowLeftRight,
-} from 'lucide-react';
-
-const MainApp: React.FC = () => {
+function MainApp({ onSignOut }: { onSignOut: () => Promise<void> }) {
   const { loadPageData } = useFinance();
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
   const [isMobileNavOpen, setIsMobileNavOpen] = useState(false);
+  const activeArtwork = artworkForTab(activeTab);
+  const ambientStyle = useAmbientArtwork(activeArtwork);
+
+  React.useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [activeTab]);
 
   // Lazy load sheet data only when the user navigates to a tab
   React.useEffect(() => {
@@ -184,70 +183,38 @@ const MainApp: React.FC = () => {
   };
 
   return (
-    <div className="app-shell relative min-h-screen bg-[#070913] text-slate-100 flex flex-col overflow-x-hidden font-sans">
-      <div className="ambient-texture" aria-hidden="true" />
-
-      {/* Glass Top Navigation */}
-      <GlassNavbar
-        onOpenBackup={() => setIsBackupOpen(true)}
-        onOpenAddExpense={() => setIsAddExpenseOpen(true)}
-        onOpenAddIncome={() => setIsAddIncomeOpen(true)}
-        onOpenAddTransfer={() => setIsAddTransferOpen(true)}
-      />
-
-      {/* Main Body Layout */}
-      <div className="flex-1 flex max-w-7xl w-full mx-auto relative z-10">
-        {/* Sidebar */}
+    <div className="app-shell workspace-shell" style={ambientStyle}>
+      <AmbientBackdrop activeArtwork={activeArtwork} />
+      <a href="#workspace-content" className="workspace-skip-link">Skip to content</a>
+      <div className="workspace-layout">
         <GlassSidebar
           activeTab={activeTab}
           setActiveTab={setActiveTab}
           isOpenMobile={isMobileNavOpen}
           setIsOpenMobile={setIsMobileNavOpen}
+          onSignOut={onSignOut}
         />
-
-        {/* Page Content Viewport */}
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 min-w-0 pb-20 lg:pb-8">
-          {/* Mobile hamburger menu bar */}
-          <div className="lg:hidden flex items-center justify-between mb-4 p-3 rounded-xl bg-slate-900/60 border border-white/10 backdrop-blur-md">
-            <button
-              onClick={() => setIsMobileNavOpen(!isMobileNavOpen)}
-              className="flex items-center gap-2 text-xs font-semibold text-purple-300"
-            >
-              {isMobileNavOpen ? (
-                <X className="w-4 h-4" />
-              ) : (
-                <Menu className="w-4 h-4" />
-              )}
-              <span>{isMobileNavOpen ? 'Close Menu' : 'Browse All Pages'}</span>
-            </button>
-            <span className="text-xs font-bold text-white capitalize">
-              {activeTab.replace('-', ' ')}
-            </span>
-          </div>
-
-          {import.meta.env.VITE_ENABLE_UPGRADE_WRITES !== 'true' && (
-            <div
-              role="status"
-              className="mb-5 rounded-xl border border-indigo-400/30 bg-indigo-500/10 p-3 text-xs text-indigo-300"
-            >
-              Read-only preview · Saves are locked until your Apps Script and
-              Sheet backup are verified. Existing data is protected.
-            </div>
-          )}
-          {/* Active View Component */}
-          <React.Suspense
-            fallback={
-              <div
-                className="glass-panel rounded-2xl p-8 text-sm"
-                role="status"
-              >
-                Loading page…
+        <div className="workspace-surface">
+          <GlassNavbar
+            onOpenNavigation={() => setIsMobileNavOpen(true)}
+            isNavigationOpen={isMobileNavOpen}
+            onOpenBackup={() => setIsBackupOpen(true)}
+            onOpenAddExpense={() => setIsAddExpenseOpen(true)}
+            onOpenAddIncome={() => setIsAddIncomeOpen(true)}
+            onOpenAddTransfer={() => setIsAddTransferOpen(true)}
+          />
+          <main id="workspace-content" className="workspace-content" tabIndex={-1}>
+            {import.meta.env.VITE_ENABLE_UPGRADE_WRITES !== 'true' && (
+              <div role="status" className="workspace-read-only">
+                <span className="workspace-read-only-dot" aria-hidden="true" />
+                <span><strong>Read-only preview</strong> · Saving requires a verified Apps Script and Sheet backup.</span>
               </div>
-            }
-          >
-            {renderActivePage()}
-          </React.Suspense>
-        </main>
+            )}
+            <React.Suspense fallback={<div className="glass-panel rounded-2xl p-8 text-sm" role="status">Loading page…</div>}>
+              {renderActivePage()}
+            </React.Suspense>
+          </main>
+        </div>
       </div>
 
       {/* All Application Modals */}
@@ -293,7 +260,7 @@ const MainApp: React.FC = () => {
       />
     </div>
   );
-};
+}
 
 class ErrorBoundary extends React.Component<
   { children: React.ReactNode },
@@ -330,7 +297,7 @@ class ErrorBoundary extends React.Component<
                 this.setState({ hasError: false, error: null });
                 window.location.reload();
               }}
-              className="px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-xs font-semibold text-white shadow-lg transition-all"
+              className="glass-btn-primary px-4 py-2 rounded-xl text-xs font-semibold"
             >
               Reload Application
             </button>
@@ -346,9 +313,11 @@ export default function App() {
   return (
     <ErrorBoundary>
       <AuthGate>
-        <FinanceProvider>
-          <MainApp />
-        </FinanceProvider>
+        {(onSignOut) => (
+          <FinanceProvider>
+            <MainApp onSignOut={onSignOut} />
+          </FinanceProvider>
+        )}
       </AuthGate>
     </ErrorBoundary>
   );

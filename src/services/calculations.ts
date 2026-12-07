@@ -1,5 +1,6 @@
 import { localDate } from './financeRules';
 import { outstandingPrincipal } from './financeRules';
+import { getOpenRecurringBillRenewals } from './recurringBills';
 import {
   Account,
   Income,
@@ -363,19 +364,17 @@ export function getDueSoonItems(
     }
   });
 
-  // Recurring Bills
-  recurringBills.filter(b => !b.templateEnabled).forEach((bill) => {
-    const due = new Date(bill.nextRenewalDate);
-    due.setHours(0, 0, 0, 0);
-    const diffDays = Math.round((due.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+  for (const bill of recurringBills) {
+    for (const renewal of getOpenRecurringBillRenewals(bill)) {
+      const diffDays = (Date.parse(renewal.dueDate) - Date.parse(currentDateStr)) / (1000 * 60 * 60 * 24);
+      if (!(diffDays <= 3)) continue;
 
-    if (diffDays <= 3) {
       items.push({
         id: bill.id,
         source: 'RecurringBill',
         title: bill.name,
-        amount: bill.amount,
-        dueDate: bill.nextRenewalDate,
+        amount: renewal.amount,
+        dueDate: renewal.dueDate,
         daysRemaining: diffDays,
         isOverdue: diffDays < 0,
         accountId: bill.accountId,
@@ -384,10 +383,34 @@ export function getDueSoonItems(
         rawItem: bill,
       });
     }
-  });
+  }
 
   // Sort: overdue first (ascending negative numbers), then closest due date (0, 1, 2, 3)
   return items.sort((a, b) => a.daysRemaining - b.daysRemaining);
+}
+
+/**
+ * Existing saved amounts are the manual balance. A completed, tagged transfer
+ * adds to progress without requiring a second write to the goal.
+ */
+export function calculateSavingsGoalProgress(
+  goals: SavingsGoal[],
+  transfers: AccountTransfer[]
+) {
+  const transferredByGoal = new Map<string, number>();
+  for (const transfer of transfers) {
+    const goalId = transfer.savingsGoalId;
+    if (!goalId || transfer.status !== 'Completed') continue;
+    transferredByGoal.set(goalId, (transferredByGoal.get(goalId) ?? 0) + transfer.amount);
+  }
+  return goals.map((goal) => {
+    const transferredAmount = transferredByGoal.get(goal.id) ?? 0;
+    const savedAmount = goal.currentSaved + transferredAmount;
+    const percentCompleted = goal.targetAmount > 0
+      ? Math.min(100, Math.max(0, Math.round(savedAmount / goal.targetAmount * 100)))
+      : 0;
+    return { goal, savedAmount, transferredAmount, percentCompleted };
+  });
 }
 
 /**

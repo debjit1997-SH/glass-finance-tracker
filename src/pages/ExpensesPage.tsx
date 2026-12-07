@@ -214,9 +214,10 @@ export const ExpensesPage: React.FC<ExpensesPageProps> = ({
             <button
               key={st}
               onClick={() => setStatusFilter(st)}
+              aria-pressed={statusFilter === st}
               className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-all ${
                 statusFilter === st
-                  ? 'bg-purple-600/30 text-white border border-purple-500/40 shadow-sm'
+                  ? 'bg-[color:var(--accent-soft)] text-[color:var(--accent)] border border-[color:var(--accent-border)]'
                   : 'text-slate-400 hover:text-white hover:bg-white/5 border border-transparent'
               }`}
             >
