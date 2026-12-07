@@ -26,6 +26,8 @@ function moduleURL(file, enabled = true) {
   return 'data:text/javascript;base64,' + Buffer.from(code).toString('base64');
 }
 const rules = await import(moduleURL('services/financeRules.ts'));
+const renewals = await import(moduleURL('services/recurringBills.ts'));
+const sheetNotes = await import(moduleURL('services/sheetNotes.ts'));
 const calc = await import(moduleURL('services/calculations.ts'));
 const db = await import(moduleURL('services/db.ts'));
 const locked = await import(moduleURL('services/db.ts', false));
@@ -91,6 +93,108 @@ test('late completion remains late when an earlier partial payment is added late
 test('quarterly and month-end renewals clamp correctly', () => {
   assert.equal(rules.addMonthsClamped('2026-01-31', 1), '2026-02-28');
   assert.equal(rules.addMonthsClamped('2026-11-30', 3), '2027-02-28');
+});
+
+const recurringBill = {
+  id: 'subscription',
+  name: 'Internet',
+  amount: 500,
+  frequency: 'Monthly',
+  nextRenewalDate: '2026-01-31',
+  category: 'Utilities',
+  accountId: 'a',
+  notes: '  Original note\nwith line breaks.  ',
+};
+
+test('unpaid recurring renewals remain due across months and can be corrected', () => {
+  const unpaid = renewals.setRecurringRenewalStatus(recurringBill, '2026-01', 'Unpaid');
+  assert.equal(unpaid.nextRenewalDate, '2026-02-28');
+  assert.equal(renewals.setRecurringRenewalStatus(unpaid, '2026-01', 'Unpaid'), unpaid);
+  const skipped = renewals.setRecurringRenewalStatus(unpaid, '2026-02', 'Skipped');
+  assert.equal(skipped.nextRenewalDate, '2026-03-31');
+  const restored = renewals.setRecurringRenewalStatus(skipped, '2026-02', 'Pending');
+  const dues = (bill) => calc.getDueSoonItems([], [], [bill], [], '2026-02-28');
+  assert.deepEqual(dues(skipped).map(({ dueDate }) => dueDate), ['2026-01-31']);
+  assert.deepEqual(dues(restored).map(({ dueDate }) => dueDate), ['2026-01-31', '2026-02-28']);
+  const paid = renewals.setRecurringRenewalStatus(restored, '2026-01', 'Paid');
+  assert.deepEqual(dues(paid).map(({ dueDate }) => dueDate), ['2026-02-28']);
+  assert.equal(renewals.getRecurringBillRenewal(paid, '2026-01').status, 'Paid');
+  assert.equal(paid.nextRenewalDate, '2026-03-31');
+});
+
+test('legacy months can be explicitly recorded without changing future schedule', () => {
+  const quarterly = { ...recurringBill, frequency: 'Quarterly' };
+  assert.equal(renewals.getRecurringBillRenewal(quarterly, '2025-10').status, 'Unrecorded');
+  assert.equal(renewals.getRecurringBillRenewal(quarterly, '2025-12'), undefined);
+  assert.deepEqual(calc.getDueSoonItems([], [], [quarterly], [], '2025-10-31'), []);
+  const late = renewals.setRecurringRenewalStatus(quarterly, '2025-10', 'Unpaid');
+  assert.equal(late.nextRenewalDate, '2026-01-31');
+  assert.equal(calc.getDueSoonItems([], [], [late], [], '2025-10-31')[0].dueDate, '2025-10-31');
+  assert.throws(() => renewals.setRecurringRenewalStatus(quarterly, '2025-12', 'Unpaid'), /no scheduled renewal/);
+  assert.equal(renewals.getRecurringBillRenewal({ ...quarterly, templateEnabled: true }, '2026-01'), undefined);
+});
+
+test('marking a future renewal preserves earlier pending months and stored amounts', () => {
+  const skipped = renewals.setRecurringRenewalStatus(recurringBill, '2026-02', 'Skipped');
+  assert.equal(skipped.nextRenewalDate, '2026-01-31');
+  const paid = renewals.setRecurringRenewalStatus({ ...skipped, amount: 600 }, '2026-01', 'Paid');
+  assert.equal(paid.nextRenewalDate, '2026-03-31');
+  assert.equal(renewals.getRecurringBillRenewal(paid, '2026-02').amount, 500);
+  assert.equal(renewals.getRecurringBillRenewal(paid, '2026-03').amount, 600);
+});
+
+test('versioned Sheet Notes preserve legacy text and reject unrelated or malformed metadata', () => {
+  const validate = renewals.isRecurringRenewalHistory;
+  const scope = 'recurring-bill';
+  const id = recurringBill.id;
+  const history = renewals.setRecurringRenewalStatus(recurringBill, '2026-01', 'Unpaid').renewalHistory;
+  const original = recurringBill.notes + '\n\n[AuraFinance Notes Metadata]\n{broken';
+  assert.equal(sheetNotes.encodeSheetNote(original, scope, id), original);
+  assert.deepEqual(sheetNotes.decodeSheetNote(original, scope, id, validate), { notes: original });
+  const encoded = sheetNotes.encodeSheetNote(original, scope, id, history);
+  assert.deepEqual(sheetNotes.decodeSheetNote(encoded, scope, id, validate), { notes: original, metadata: history });
+  assert.deepEqual(sheetNotes.decodeSheetNote(encoded, scope, 'other-bill', validate), { notes: encoded });
+  assert.deepEqual(sheetNotes.decodeSheetNote(encoded, 'goal-transfer', id, validate), { notes: encoded });
+  const invalidStatus = encoded.replace('"Unpaid"', '"Unexpected"');
+  assert.deepEqual(sheetNotes.decodeSheetNote(invalidStatus, scope, id, validate), { notes: invalidStatus });
+  const newerVersion = encoded.replace('"version":1', '"version":2');
+  assert.deepEqual(sheetNotes.decodeSheetNote(newerVersion, scope, id, validate), { notes: newerVersion });
+  assert.throws(() => sheetNotes.encodeSheetNote('x'.repeat(50_000), scope, id, history), /50,000 characters/);
+});
+
+test('a recurring status writes only the existing Notes field when the next date is already advanced', async () => {
+  let row = {
+    id: recurringBill.id,
+    Name: recurringBill.name,
+    Amount: recurringBill.amount,
+    Frequency: 'Monthly',
+    NextRenewalDate: '2026-02-28',
+    Notes: recurringBill.notes,
+    CustomColumn: 'Keep this value',
+    _revision: 'before-status',
+  };
+  const updates = [];
+  global.fetch = async (_, options) => {
+    if (options.method === 'GET') return response([row]);
+    const update = JSON.parse(options.body);
+    updates.push(update);
+    row = { ...row, ...update.row, _revision: 'after-status' };
+    return response({ success: true, row, revision: row._revision });
+  };
+
+  const [legacy] = await db.getAllFromStore('recurringBills');
+  const updated = renewals.setRecurringRenewalStatus(legacy, '2026-01', 'Unpaid');
+  const saved = await db.putItemInStore('recurringBills', updated);
+  assert.equal(updates.length, 1);
+  assert.equal(updates[0].sheet, 'Recurring Bills');
+  assert.equal(updates[0].expectedRevision, 'before-status');
+  assert.equal(updates[0].action, 'update');
+  assert.deepEqual(Object.keys(updates[0].row).sort(), ['Notes', 'id']);
+  assert.equal(row.CustomColumn, 'Keep this value');
+  assert.equal(saved.notes, recurringBill.notes);
+  assert.equal(saved.nextRenewalDate, '2026-02-28');
+  const [loaded] = await db.getAllFromStore('recurringBills');
+  assert.equal(renewals.getRecurringBillRenewal(loaded, '2026-01').status, 'Unpaid');
 });
 test('foreclosure removes future dues but preserves paid installments and past months', () => {
   const closed = {
@@ -346,4 +450,93 @@ test('reset and bulk import cannot modify live records', async () => {
   await assert.rejects(db.importDatabase({}));
   await assert.rejects(db.putItemsInStore('expenses', []));
   assert.equal(calls, 0);
+});
+
+test('two concurrent saves preserve both confirmed records in the cache', async () => {
+  db.setCachedStore('expenses', []);
+  global.fetch = async (_, options) => options.method === 'GET'
+    ? response([])
+    : response({ success: true, revision: 'saved' });
+  await Promise.all(['first', 'second'].map(id => db.putItemInStore('expenses', { id, name: id })));
+  assert.deepEqual(db.getCachedStore('expenses').map(row => row.id).sort(), ['first', 'second']);
+});
+
+test('editing a legacy goal note preserves blank mapped columns and unrelated cells', async () => {
+  const row = { id: 'legacy', GoalName: 'Trip', CurrentSaved: 150, category: '', Notes: 'Before', Custom: 'Keep', _revision: 'v1' };
+  const goal = db.mapSheetRowToEntity('savingsGoals', row);
+  let payload;
+  global.fetch = async (_, options) => {
+    if (options.method === 'GET') return response([row]);
+    payload = JSON.parse(options.body);
+    return response({ success: true, row: { ...row, ...payload.row }, revision: 'v2' });
+  };
+  await db.putItemInStore('savingsGoals', { ...goal, _revision: 'v1', notes: 'After' });
+  assert.deepEqual(payload.row, { id: row.id, Notes: 'After' });
+});
+
+test('a stale edit cannot recreate a missing Sheet row', async () => {
+  let posts = 0;
+  global.fetch = async (_, options) => {
+    if (options.method === 'POST') posts++;
+    return response([]);
+  };
+  await assert.rejects(db.putItemInStore('recurringBills', { id: 'absent', _revision: 'v1' }), /Refresh/);
+  assert.equal(posts, 0);
+});
+
+test('savings goal links reuse Notes and unlinking restores the original text', () => {
+  const notes = 'Keep the monthly receipt.\n\nReview in December.';
+  const legacyRow = {
+    id: 'goal-trip',
+    GoalName: 'Trip',
+    CurrentSaved: 1200,
+    TargetAmount: 5000,
+    Notes: notes,
+  };
+  const goal = db.mapSheetRowToEntity('savingsGoals', legacyRow);
+  assert.equal(goal.linkedAccountId, undefined);
+  const linkedRow = db.mapEntityToSheetRow('savingsGoals', { ...goal, linkedAccountId: 'travel-bank' });
+  assert.deepEqual(Object.keys(linkedRow), Object.keys(db.mapEntityToSheetRow('savingsGoals', goal)));
+  const linkedGoal = db.mapSheetRowToEntity('savingsGoals', linkedRow);
+  assert.equal(linkedGoal.linkedAccountId, 'travel-bank');
+  assert.equal(linkedGoal.notes, notes);
+  assert.equal(linkedGoal.currentSaved, 1200);
+  assert.equal(
+    db.mapEntityToSheetRow('savingsGoals', { ...linkedGoal, linkedAccountId: undefined }).Notes,
+    notes
+  );
+});
+
+test('only completed tagged transfers contribute to a goal on top of saved money', () => {
+  const goal = db.mapSheetRowToEntity('savingsGoals', {
+    id: 'goal-trip',
+    GoalName: 'Trip',
+    TargetAmount: 5000,
+    CurrentSaved: 1200,
+  });
+  const transfer = {
+    id: 'tr-goal-funding',
+    date: '2026-01-04',
+    fromAccountId: 'main',
+    toAccountId: 'travel-bank',
+    amount: 125,
+    reason: 'Contribution towards goal: Trip',
+    status: 'Completed',
+    notes: 'Paid on January 4',
+    savingsGoalId: goal.id,
+  };
+  const row = db.mapEntityToSheetRow('transfers', transfer);
+  assert.deepEqual(db.mapSheetRowToEntity('transfers', row), transfer);
+  const [progress] = calc.calculateSavingsGoalProgress(
+    [{ ...goal, linkedAccountId: 'new-bank' }],
+    [
+      db.mapSheetRowToEntity('transfers', row),
+      { ...transfer, id: 'pending', status: 'Pending', amount: 500 },
+      { ...transfer, id: 'unrelated', savingsGoalId: undefined, amount: 900 },
+    ]
+  );
+  assert.equal(progress.goal.currentSaved, 1200);
+  assert.equal(progress.transferredAmount, 125);
+  assert.equal(progress.savedAmount, 1325);
+  assert.equal(progress.percentCompleted, 27);
 });

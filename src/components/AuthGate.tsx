@@ -52,7 +52,7 @@ export function AuthGate({ children }: { children: (signOut: () => Promise<void>
       </>
     );
   return (
-    <main className="app-shell grid min-h-svh place-items-center p-5" style={ambientStyle}>
+    <main className="app-shell sign-in-shell grid min-h-svh place-items-center" style={ambientStyle}>
       <AmbientBackdrop activeArtwork="overview" />
       <div className="glass-panel relative z-10 w-full max-w-sm space-y-6 rounded-3xl p-6 sm:p-8">
         <div className="flex items-center justify-between">

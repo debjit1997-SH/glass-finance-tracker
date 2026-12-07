@@ -1,7 +1,8 @@
 import { localDate } from '../services/financeRules';
+import { setRecurringRenewalStatus } from '../services/recurringBills';
 import {
-  addMonthsClamped,
   applyBillPayment,
+  isGoalFundingAccount,
   outstandingPrincipal,
 } from '../services/financeRules';
 import React, {
@@ -25,6 +26,7 @@ import {
   CreditCardBill,
   SavingsGoal,
   RecurringBill,
+  RecurringRenewalStatus,
   TaxSavingItem,
   BudgetCategory,
   NetWorthSnapshot,
@@ -38,12 +40,20 @@ import {
   calculateDashboardMetrics,
   getDueSoonItems,
   calculateEmergencyFundHealth,
+  calculateSavingsGoalProgress,
   calculateTaxSavings,
   deriveDueDateForMonth,
   getMonthlyEmiInstances,
 } from '../services/calculations';
 
 export type SyncStatus = 'idle' | 'syncing' | 'synced' | 'error';
+
+interface GoalTransferDraft {
+  id: string;
+  date: string;
+  fromAccountId: string;
+  toAccountId: string;
+}
 
 interface FinanceContextType {
   isLoading: boolean;
@@ -84,6 +94,7 @@ interface FinanceContextType {
   dashboardMetrics: ReturnType<typeof calculateDashboardMetrics>;
   dueSoonItems: DueSoonItem[];
   emergencyHealth: ReturnType<typeof calculateEmergencyFundHealth>;
+  savingsGoalProgress: ReturnType<typeof calculateSavingsGoalProgress>;
   taxMetrics: ReturnType<typeof calculateTaxSavings>;
 
   // Mutators
@@ -135,15 +146,19 @@ interface FinanceContextType {
   updateSavingsGoal: (goal: SavingsGoal) => Promise<void>;
   deleteSavingsGoal: (id: string) => Promise<void>;
   contributeToGoal: (
-    goalId: string,
+    goal: SavingsGoal,
     amount: number,
-    fromAccountId: string
+    transfer?: GoalTransferDraft
   ) => Promise<void>;
 
   addRecurringBill: (bill: Omit<RecurringBill, 'id'>) => Promise<void>;
   updateRecurringBill: (bill: RecurringBill) => Promise<void>;
   deleteRecurringBill: (id: string) => Promise<void>;
-  markRecurringBillPaid: (billId: string) => Promise<void>;
+  setRecurringBillStatus: (
+    billId: string,
+    month: string,
+    status: RecurringRenewalStatus
+  ) => Promise<void>;
 
   addTaxSaving: (item: Omit<TaxSavingItem, 'id'>) => Promise<void>;
   updateTaxSaving: (item: TaxSavingItem) => Promise<void>;
@@ -193,7 +208,7 @@ export const PAGE_STORE_MAP: Record<string, db.StoreName[]> = {
   emi: ['emis', 'emiPayments', 'accounts'],
   transfers: ['transfers', 'accounts'],
   'credit-cards': ['creditCards', 'creditCardBills', 'accounts'],
-  'savings-goals': ['savingsGoals', 'accounts', 'expenses'],
+  'savings-goals': ['savingsGoals', 'accounts', 'expenses', 'transfers'],
   'net-worth': [
     'netWorthSnapshots',
     'accounts',
@@ -480,9 +495,18 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({
     );
   }, [expenses, emis, recurringBills, accounts, emiPayments]);
 
+  const savingsGoalProgress = useMemo(
+    () => calculateSavingsGoalProgress(savingsGoals, transfers),
+    [savingsGoals, transfers]
+  );
+
   const emergencyHealth = useMemo(() => {
-    return calculateEmergencyFundHealth(savingsGoals, expenses, selectedMonth);
-  }, [savingsGoals, expenses, selectedMonth]);
+    return calculateEmergencyFundHealth(
+      savingsGoalProgress.map(({ goal, savedAmount }) => ({ ...goal, currentSaved: savedAmount })),
+      expenses,
+      selectedMonth
+    );
+  }, [savingsGoalProgress, expenses, selectedMonth]);
 
   const taxMetrics = useMemo(() => {
     return calculateTaxSavings(
@@ -935,63 +959,77 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({
   };
 
   // Savings Goals
+  const assertGoalAccountAvailable = (accountId?: string) => {
+    if (accountId && !accounts.some((account) => account.id === accountId && isGoalFundingAccount(account))) {
+      throw new Error('Choose an active savings account.');
+    }
+  };
+
   const addSavingsGoal = async (data: Omit<SavingsGoal, 'id'>) => {
-    const tempId = `goal-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`;
-    let newGoal: SavingsGoal = {
+    assertGoalAccountAvailable(data.linkedAccountId);
+    const newGoal: SavingsGoal = {
       ...data,
-      id: tempId,
+      id: `goal-${crypto.randomUUID()}`,
     };
-    setSavingsGoals((prev) => [...prev, newGoal]);
-    await runMutationWithSync(async () => {
-      const saved = await db.putItemInStore('savingsGoals', newGoal);
-      if (saved && saved.id && saved.id !== tempId) {
-        newGoal = saved;
-        setSavingsGoals((prev) =>
-          prev.map((g) => (g.id === tempId ? saved : g))
-        );
-      }
-    });
+    await runMutationWithSync(() => db.putItemInStore('savingsGoals', newGoal));
   };
 
   const updateSavingsGoal = async (goal: SavingsGoal) => {
-    setSavingsGoals((prev) => prev.map((g) => (g.id === goal.id ? goal : g)));
+    const currentGoal = savingsGoals.find((entry) => entry.id === goal.id);
+    if (!currentGoal) throw new Error('Goal not found. Refresh and try again.');
+    if (goal.linkedAccountId !== currentGoal.linkedAccountId) {
+      assertGoalAccountAvailable(goal.linkedAccountId);
+    }
     await runMutationWithSync(() => db.putItemInStore('savingsGoals', goal));
   };
 
   const deleteSavingsGoal = async (id: string) => {
-    setSavingsGoals((prev) => prev.filter((g) => g.id !== id));
     await runMutationWithSync(() => db.deleteItemFromStore('savingsGoals', id));
   };
 
   const contributeToGoal = async (
-    goalId: string,
+    goal: SavingsGoal,
     amount: number,
-    fromAccountId: string
+    transfer?: GoalTransferDraft
   ) => {
-    const targetGoal = savingsGoals.find((g) => g.id === goalId);
-    if (!targetGoal) return;
-    const updatedGoal: SavingsGoal = {
-      ...targetGoal,
-      currentSaved: targetGoal.currentSaved + amount,
-    };
-    await updateSavingsGoal(updatedGoal);
-
-    // Optional transfer to savings bank account if exists
-    const emergencyAccount = accounts.find(
-      (a) =>
-        a.name.toLowerCase().includes('saving') ||
-        a.name.toLowerCase().includes('emergency')
-    );
-    if (emergencyAccount && fromAccountId !== emergencyAccount.id) {
-      await addTransfer({
-        date: localDate(),
-        fromAccountId,
-        toAccountId: emergencyAccount.id,
-        amount,
-        reason: `Contribution towards goal: ${targetGoal.name}`,
-        status: 'Completed',
-      });
+    if (!Number.isFinite(amount) || amount <= 0) {
+      throw new Error('Enter a contribution greater than zero.');
     }
+    const currentGoal = savingsGoals.find((entry) => entry.id === goal.id);
+    if (!currentGoal) throw new Error('Goal not found. Refresh and try again.');
+
+    if (!transfer) {
+      await updateSavingsGoal({ ...goal, currentSaved: goal.currentSaved + amount });
+      return;
+    }
+
+    if (currentGoal.linkedAccountId !== transfer.toAccountId) {
+      throw new Error('The linked account changed. Reopen this contribution.');
+    }
+    assertGoalAccountAvailable(transfer.toAccountId);
+    assertGoalAccountAvailable(transfer.fromAccountId);
+    if (transfer.fromAccountId === transfer.toAccountId) {
+      throw new Error('Choose a different account to fund this goal.');
+    }
+    const contribution: AccountTransfer = {
+      ...transfer,
+      amount,
+      reason: `Contribution towards goal: ${currentGoal.name}`,
+      status: 'Completed',
+      savingsGoalId: currentGoal.id,
+    };
+    await runMutationWithSync(async () => {
+      const saved = await db.putItemInStore('transfers', contribution, true);
+      if (
+        saved.savingsGoalId !== contribution.savingsGoalId ||
+        saved.fromAccountId !== contribution.fromAccountId ||
+        saved.toAccountId !== contribution.toAccountId ||
+        saved.amount !== amount ||
+        saved.status !== 'Completed'
+      ) {
+        throw new Error('This contribution could not be verified. Refresh the goal before retrying.');
+      }
+    });
   };
 
   // Recurring Bills
@@ -1025,22 +1063,14 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({
     );
   };
 
-  const markRecurringBillPaid = async (billId: string) => {
+  const setRecurringBillStatus = async (billId: string, month: string, status: RecurringRenewalStatus) => {
     const bill = recurringBills.find((b) => b.id === billId);
-    if (!bill) return;
+    if (!bill) throw new Error('This recurring bill is no longer available. Refresh and try again.');
 
-    const updated: RecurringBill = {
-      ...bill,
-      nextRenewalDate: addMonthsClamped(
-        bill.nextRenewalDate,
-        bill.frequency === 'Yearly'
-          ? 12
-          : bill.frequency === 'Quarterly'
-            ? 3
-            : 1
-      ),
-    };
-    await updateRecurringBill(updated);
+    const updated = setRecurringRenewalStatus(bill, month, status);
+    if (updated !== bill) {
+      await runMutationWithSync(() => db.putItemInStore('recurringBills', updated));
+    }
   };
 
   // Tax Savings
@@ -1229,6 +1259,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({
         dashboardMetrics,
         dueSoonItems,
         emergencyHealth,
+        savingsGoalProgress,
         taxMetrics,
         addAccount,
         updateAccount,
@@ -1262,7 +1293,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({
         addRecurringBill,
         updateRecurringBill,
         deleteRecurringBill,
-        markRecurringBillPaid,
+        setRecurringBillStatus,
         addTaxSaving,
         updateTaxSaving,
         deleteTaxSaving,

@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
 import { GlassModal } from '../ui/GlassModal';
 import { GlassDatePicker } from '../ui/GlassDatePicker';
+import { GoalAccountField } from '../GoalAccountField';
 import { useFinance } from '../../context/FinanceContext';
+import { localDate } from '../../services/financeRules';
 
 interface AddGoalModalProps {
   isOpen: boolean;
@@ -9,31 +11,35 @@ interface AddGoalModalProps {
 }
 
 export const AddGoalModal: React.FC<AddGoalModalProps> = ({ isOpen, onClose }) => {
-  const { addSavingsGoal, settings } = useFinance();
-
-  const nextYearDate = new Date();
-  nextYearDate.setFullYear(nextYearDate.getFullYear() + 1);
-  const defaultTargetDate = nextYearDate.toISOString().slice(0, 10);
+  const { accounts, addSavingsGoal, settings } = useFinance();
 
   const [name, setName] = useState('');
   const [targetAmount, setTargetAmount] = useState('');
-  const [targetDate, setTargetDate] = useState(defaultTargetDate);
+  const [targetDate, setTargetDate] = useState(() => {
+    const nextYear = new Date();
+    nextYear.setFullYear(nextYear.getFullYear() + 1);
+    return localDate(nextYear);
+  });
   const [currentSaved, setCurrentSaved] = useState('0');
+  const [linkedAccountId, setLinkedAccountId] = useState('');
   const [category, setCategory] = useState('Safety');
   const [color, setColor] = useState('emerald');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [error, setError] = useState('');
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name || !targetAmount) return;
+    if (isSubmitting || !name.trim() || !targetAmount) return;
 
     setIsSubmitting(true);
+    setError('');
     try {
       await addSavingsGoal({
-        name,
+        name: name.trim(),
         targetAmount: parseFloat(targetAmount),
         targetDate,
         currentSaved: parseFloat(currentSaved || '0'),
+        linkedAccountId: linkedAccountId || undefined,
         category,
         icon: 'Target',
         color,
@@ -42,7 +48,10 @@ export const AddGoalModal: React.FC<AddGoalModalProps> = ({ isOpen, onClose }) =
       setName('');
       setTargetAmount('');
       setCurrentSaved('0');
+      setLinkedAccountId('');
       onClose();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : 'Could not create this goal.');
     } finally {
       setIsSubmitting(false);
     }
@@ -62,6 +71,7 @@ export const AddGoalModal: React.FC<AddGoalModalProps> = ({ isOpen, onClose }) =
             Goal Name <span className="text-rose-400">*</span>
           </label>
           <input
+            aria-label="Goal name"
             type="text"
             required
             placeholder="e.g. Emergency Fund, Japan Trip, Macbook Pro"
@@ -77,6 +87,7 @@ export const AddGoalModal: React.FC<AddGoalModalProps> = ({ isOpen, onClose }) =
               Target Amount ({settings.currency}) <span className="text-rose-400">*</span>
             </label>
             <input
+              aria-label="Target amount"
               type="number"
               step="any"
               min="1"
@@ -90,9 +101,10 @@ export const AddGoalModal: React.FC<AddGoalModalProps> = ({ isOpen, onClose }) =
 
           <div>
             <label className="text-xs font-semibold uppercase tracking-wider text-slate-300">
-              Current Saved ({settings.currency})
+              Already saved ({settings.currency})
             </label>
             <input
+              aria-label="Already saved"
               type="number"
               step="any"
               min="0"
@@ -103,6 +115,13 @@ export const AddGoalModal: React.FC<AddGoalModalProps> = ({ isOpen, onClose }) =
             />
           </div>
         </div>
+
+        <GoalAccountField
+          accounts={accounts}
+          value={linkedAccountId}
+          onChange={setLinkedAccountId}
+          disabled={isSubmitting}
+        />
 
         <GlassDatePicker
           label="Target Completion Date"
@@ -149,6 +168,8 @@ export const AddGoalModal: React.FC<AddGoalModalProps> = ({ isOpen, onClose }) =
             </select>
           </div>
         </div>
+
+        {error && <p role="alert" className="text-sm text-rose-300">{error}</p>}
 
         <div className="pt-2 flex items-center justify-end gap-3 border-t border-white/10">
           <button

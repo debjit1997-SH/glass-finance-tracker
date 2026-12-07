@@ -1,4 +1,6 @@
 import { localDate, financialYearForDate } from './financeRules';
+import { isRecurringRenewalHistory } from './recurringBills';
+import { decodeSheetNote, encodeSheetNote } from './sheetNotes';
 import {
   Account,
   Income,
@@ -220,6 +222,11 @@ export function formatMonthString(val: any): string {
   return s;
 }
 
+function hasLinkId(value: unknown): value is { id: string } {
+  const id = (value as { id?: unknown } | null)?.id;
+  return typeof id === 'string' && id.length > 0;
+}
+
 function parseNumber(val: any, fallback = 0): number {
   if (val === undefined || val === null || val === '') return fallback;
   const n = Number(val);
@@ -320,7 +327,12 @@ export function mapEntityToSheetRow(
         Amount: parseNumber(entity.amount, 0),
         Reason: String(entity.reason || ''),
         Status: String(entity.status || 'Completed'),
-        Notes: String(entity.notes || ''),
+        Notes: encodeSheetNote(
+          entity.notes,
+          'goal-transfer',
+          String(entity.id || ''),
+          entity.savingsGoalId ? { id: entity.savingsGoalId } : undefined
+        ),
       };
 
     case 'creditCards':
@@ -361,7 +373,12 @@ export function mapEntityToSheetRow(
         category: entity.category || 'General',
         icon: entity.icon || 'Target',
         color: entity.color || 'blue',
-        Notes: String(entity.notes || ''),
+        Notes: encodeSheetNote(
+          entity.notes,
+          'savings-goal',
+          String(entity.id || ''),
+          entity.linkedAccountId ? { id: entity.linkedAccountId } : undefined
+        ),
       };
 
     case 'recurringBills':
@@ -376,7 +393,7 @@ export function mapEntityToSheetRow(
         NextRenewalDate: formatDateString(entity.nextRenewalDate),
         Category: String(entity.category || ''),
         Account: String(entity.accountId || ''),
-        Notes: String(entity.notes || ''),
+        Notes: encodeSheetNote(entity.notes, 'recurring-bill', String(entity.id || ''), entity.renewalHistory),
       };
 
     case 'taxSavings':
@@ -528,8 +545,15 @@ export function mapSheetRowToEntity<T>(storeName: StoreName, row: any): T {
     }
 
     case 'transfers': {
+      const id = String(row.id || '');
+      const { notes, metadata } = decodeSheetNote(
+        row.Notes ?? row.notes,
+        'goal-transfer',
+        id,
+        hasLinkId
+      );
       const res: AccountTransfer = {
-        id: String(row.id || ''),
+        id,
         date: formatDateString(row.Date ?? row.date) || localDate(),
         fromAccountId: String(
           row.FromAccount ?? row.fromAccountId ?? row.fromAccount ?? ''
@@ -540,7 +564,8 @@ export function mapSheetRowToEntity<T>(storeName: StoreName, row: any): T {
         amount: parseNumber(row.Amount ?? row.amount, 0),
         reason: String(row.Reason ?? row.reason ?? ''),
         status: (row.Status ?? row.status ?? 'Completed') as any,
-        notes: String(row.Notes ?? row.notes ?? ''),
+        notes,
+        savingsGoalId: metadata?.id,
       };
       return res as unknown as T;
     }
@@ -601,8 +626,15 @@ export function mapSheetRowToEntity<T>(storeName: StoreName, row: any): T {
     }
 
     case 'savingsGoals': {
+      const id = String(row.id || '');
+      const { notes, metadata } = decodeSheetNote(
+        row.Notes ?? row.notes,
+        'savings-goal',
+        id,
+        hasLinkId
+      );
       const res: SavingsGoal = {
-        id: String(row.id || ''),
+        id,
         name: String(row.GoalName ?? row.name ?? ''),
         targetAmount: parseNumber(row.TargetAmount ?? row.targetAmount, 0),
         targetDate: formatDateString(row.TargetDate ?? row.targetDate),
@@ -610,14 +642,17 @@ export function mapSheetRowToEntity<T>(storeName: StoreName, row: any): T {
         category: String(row.category || 'General'),
         icon: String(row.icon || 'Target'),
         color: String(row.color || 'blue'),
-        notes: String(row.Notes ?? row.notes ?? ''),
+        notes,
+        linkedAccountId: metadata?.id,
       };
       return res as unknown as T;
     }
 
     case 'recurringBills': {
+      const id = String(row.id || '');
+      const { notes, metadata } = decodeSheetNote(row.Notes ?? row.notes, 'recurring-bill', id, isRecurringRenewalHistory);
       const res: RecurringBill = {
-        id: String(row.id || ''),
+        id,
         name: String(row.Name ?? row.name ?? ''),
         amount: parseNumber(row.Amount ?? row.amount, 0),
         frequency: (row.Frequency ?? row.frequency ?? 'Monthly') as any,
@@ -630,7 +665,8 @@ export function mapSheetRowToEntity<T>(storeName: StoreName, row: any): T {
         templateEnabled:
           row.TemplateEnabled === true || row.TemplateEnabled === 'true',
         entryKind: row.EntryKind === 'Income' ? 'Income' : 'Expense',
-        notes: String(row.Notes ?? row.notes ?? ''),
+        notes,
+        ...(metadata ? { renewalHistory: metadata } : {}),
       };
       return res as unknown as T;
     }
@@ -991,6 +1027,17 @@ export async function getAllFromStore<T>(
   }
 }
 
+// Merge after the request finishes so concurrent confirmations for other rows survive.
+function cacheSavedItem<T>(store: StoreName, id: string, item: T): T {
+  const records = getCachedStore<any>(store) || [];
+  const index = records.findIndex((record) => (record.id || record.key) === id);
+  if (index < 0) records.push(item);
+  else records[index] = item;
+  storeRevision.set(store, (storeRevision.get(store) || 0) + 1);
+  setCachedStore(store, records);
+  return item;
+}
+
 export async function putItemInStore<T>(
   storeName: StoreName,
   item: T,
@@ -1015,18 +1062,37 @@ export async function putItemInStore<T>(
     // Read before writing; preserve columns unknown to this client.
     const rows = await apiGet<any>(sheetName);
     const existing = rows.find((r) => String(r.id || r.key) === String(id));
-    if (existing && createOnly)
-      return mapSheetRowToEntity<T>(storeName, existing);
+    if (existing && createOnly) {
+      const confirmed = {
+        ...mapSheetRowToEntity<T>(storeName, existing),
+        _revision: existing._revision,
+      };
+      return cacheSavedItem(storeName, id, confirmed);
+    }
     const previous = cached.find((i) => (i.id || i.key) === id);
     const expectedRevision = anyItem._revision || previous?._revision;
     if (
-      existing &&
-      (!expectedRevision || existing._revision !== expectedRevision)
+      (existing && !expectedRevision) ||
+      (expectedRevision && existing?._revision !== expectedRevision)
     )
       throw new Error(
         'This record changed or has no verified revision. Refresh before saving.'
       );
     const sheetRow = mapEntityToSheetRow(storeName, entityToSave);
+    if (
+      existing &&
+      (storeName === 'savingsGoals' || storeName === 'recurringBills')
+    ) {
+      // Legacy rows can have blank cells that get defaults in the UI. Editing
+      // a link or a month's status should only send fields the user changed.
+      const loaded = mapEntityToSheetRow(
+        storeName,
+        mapSheetRowToEntity(storeName, existing)
+      );
+      for (const key of Object.keys(sheetRow)) {
+        if (key !== 'id' && sheetRow[key] === loaded[key]) delete sheetRow[key];
+      }
+    }
     const res = await apiMutate(
       sheetName,
       existing ? 'update' : 'create',
@@ -1043,12 +1109,7 @@ export async function putItemInStore<T>(
     if (res.id && String(res.id) !== String(id))
       entityToSave.id = String(res.id);
   }
-  const index = cached.findIndex((i) => (i.id || i.key) === id);
-  if (index >= 0) cached[index] = entityToSave;
-  else cached.push(entityToSave);
-  storeRevision.set(storeName, (storeRevision.get(storeName) || 0) + 1);
-  setCachedStore(storeName, cached);
-  return entityToSave as T;
+  return cacheSavedItem(storeName, id, entityToSave as T);
 }
 
 export async function putItemsInStore<T>(
@@ -1068,7 +1129,6 @@ export async function deleteItemFromStore(
 
   // Update local cache
   const cached = getCachedStore<any>(storeName) || [];
-  const filtered = cached.filter((i) => (i.id ? i.id !== id : i.key !== id));
 
   if (storeName === 'settings') {
     return;
@@ -1081,7 +1141,8 @@ export async function deleteItemFromStore(
     expectedRevision: previous._revision,
   });
   storeRevision.set(storeName, (storeRevision.get(storeName) || 0) + 1);
-  setCachedStore(storeName, filtered);
+  const latest = getCachedStore<any>(storeName) || [];
+  setCachedStore(storeName, latest.filter((item) => (item.id || item.key) !== id));
 }
 
 export async function clearStore(storeName: StoreName): Promise<void> {

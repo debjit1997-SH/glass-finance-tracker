@@ -51,7 +51,7 @@ export const GlassModal: React.FC<GlassModalProps> = ({
       ref={dialogRef}
       aria-labelledby={titleId}
       aria-describedby={subtitle ? subtitleId : undefined}
-      className={`glass-panel ${widthClass} m-auto w-[calc(100%-2rem)] max-h-[calc(100dvh-2rem)] overflow-hidden rounded-3xl p-0 text-[color:var(--ink)] backdrop:bg-black/60 backdrop:backdrop-blur-sm`}
+      className={`finance-dialog glass-panel ${widthClass} m-auto overflow-hidden rounded-3xl p-0 text-[color:var(--ink)]`}
       onCancel={(event) => {
         event.preventDefault();
         onClose();
@@ -60,7 +60,7 @@ export const GlassModal: React.FC<GlassModalProps> = ({
         if (event.target === event.currentTarget) onClose();
       }}
     >
-      <div className="flex max-h-[calc(100dvh-2rem)] flex-col">
+      <div className="finance-dialog-content flex flex-col">
         <div className="flex shrink-0 items-start justify-between gap-4 border-b border-[color:var(--line)] px-5 py-4 sm:px-6 sm:py-5">
           <div className="min-w-0">
             <h2 id={titleId} className="text-lg font-semibold tracking-tight">
@@ -76,7 +76,7 @@ export const GlassModal: React.FC<GlassModalProps> = ({
             type="button"
             aria-label="Close dialog"
             onClick={onClose}
-            className="glass-btn-secondary grid size-9 shrink-0 place-items-center rounded-full"
+            className="finance-dialog-close glass-btn-secondary grid size-9 shrink-0 place-items-center rounded-full"
           >
             <X className="size-4" aria-hidden="true" />
           </button>

@@ -72,6 +72,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     accounts,
     dashboardMetrics,
     emergencyHealth,
+    savingsGoalProgress,
     settings,
     updateSettings,
     selectedMonth,
@@ -508,6 +509,46 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           </div>
 
           <DueSoonBanner />
+
+          <GlassCard className="p-4 sm:p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-lg font-semibold tracking-tight text-white">Savings goals</h2>
+              <button
+                type="button"
+                onClick={() => onNavigate('savings-goals')}
+                className="flex min-h-8 items-center gap-1.5 rounded-lg px-1 text-xs font-semibold text-[color:var(--accent)] hover:bg-white/5"
+              >
+                View all goals
+                <ArrowRight aria-hidden="true" className="size-3.5" />
+              </button>
+            </div>
+            {savingsGoalProgress.length > 0 ? (
+              <ul className="mt-3 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                {savingsGoalProgress.slice(0, 3).map(({ goal, savedAmount, percentCompleted }) => (
+                  <li key={goal.id} className="min-w-0 rounded-xl border border-[color:var(--line)] bg-[var(--surface-soft)] p-3.5">
+                    <div className="flex items-baseline justify-between gap-3">
+                      <h3 className="min-w-0 text-sm font-semibold text-white [overflow-wrap:anywhere]">{goal.name}</h3>
+                      <span className="text-xs font-semibold text-[color:var(--accent)]">{percentCompleted}%</span>
+                    </div>
+                    <div
+                      role="progressbar"
+                      aria-label={`${goal.name} progress`}
+                      aria-valuenow={percentCompleted}
+                      className="my-2.5 h-1.5 overflow-hidden rounded-full bg-[var(--hover)]"
+                    >
+                      <div className="h-full rounded-full bg-[var(--accent)]" style={{ width: `${percentCompleted}%` }} />
+                    </div>
+                    <p className="text-xs text-slate-400 tabular-nums">
+                      <span className="font-medium text-white">{formatAmount(savedAmount)}</span>
+                      {' of '}{formatAmount(goal.targetAmount)}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="mt-2 text-sm text-slate-400">No savings goals yet.</p>
+            )}
+          </GlassCard>
 
           <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
             <GlassCard className="min-w-0 p-4 sm:p-5">
