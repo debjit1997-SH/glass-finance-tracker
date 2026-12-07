@@ -195,11 +195,7 @@ export const TaxSaverPage: React.FC<TaxSaverPageProps> = ({ onOpenAddTax }) => {
           <div className="mt-4 pt-3 border-t border-white/5">
             <div className="w-full bg-slate-800 rounded-full h-2.5 overflow-hidden">
               <div
-                className={`h-full rounded-full transition-all duration-500 ${
-                  percent80c >= 100
-                    ? 'bg-emerald-500 shadow-glass-glow-emerald'
-                    : 'bg-purple-500'
-                }`}
+                className="h-full rounded-full bg-[color:var(--accent)] transition-[width] duration-500"
                 style={{ width: `${percent80c}%` }}
               />
             </div>
@@ -265,11 +261,7 @@ export const TaxSaverPage: React.FC<TaxSaverPageProps> = ({ onOpenAddTax }) => {
           <div className="mt-4 pt-3 border-t border-white/5">
             <div className="w-full bg-slate-800 rounded-full h-2.5 overflow-hidden">
               <div
-                className={`h-full rounded-full transition-all duration-500 ${
-                  percent80d >= 100
-                    ? 'bg-emerald-500 shadow-glass-glow-emerald'
-                    : 'bg-indigo-500'
-                }`}
+                className="h-full rounded-full bg-[color:var(--accent)] transition-[width] duration-500"
                 style={{ width: `${percent80d}%` }}
               />
             </div>

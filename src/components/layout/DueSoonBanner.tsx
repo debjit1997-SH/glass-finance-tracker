@@ -1,6 +1,6 @@
 import React from 'react';
 import { useFinance } from '../../context/FinanceContext';
-import { AlertCircle, Clock, CheckCircle2, ChevronRight, Bell } from 'lucide-react';
+import { AlertCircle, Clock, CheckCircle2, Bell } from 'lucide-react';
 import { GlassCard } from '../ui/GlassCard';
 
 export const DueSoonBanner: React.FC = () => {
@@ -9,20 +9,13 @@ export const DueSoonBanner: React.FC = () => {
 
   if (dueSoonItems.length === 0) {
     return (
-      <GlassCard className="p-4 flex items-center justify-between border-emerald-500/20 bg-emerald-950/20 mb-6">
-        <div className="flex items-center gap-3">
-          <div className="p-2 rounded-xl bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
-            <CheckCircle2 className="w-5 h-5" />
-          </div>
-          <div>
-            <h4 className="text-sm font-semibold text-emerald-200">All Clear on Upcoming Dues!</h4>
-            <p className="text-xs text-slate-400">
-              No pending expenses, EMIs, or recurring subscriptions due within the next 3 days.
-            </p>
-          </div>
+      <GlassCard className="flex items-center gap-3 p-4">
+        <div className="grid size-9 shrink-0 place-items-center rounded-xl border border-[color:var(--accent-border)] bg-[color:var(--accent-soft)] text-[color:var(--accent)]">
+          <CheckCircle2 size={18} aria-hidden="true" />
         </div>
-        <div className="text-xs font-medium text-emerald-400/80 bg-emerald-500/10 px-3 py-1.5 rounded-lg border border-emerald-500/20">
-          Clean Runway
+        <div>
+          <p className="text-sm font-semibold">No payments due soon</p>
+          <p className="mt-0.5 text-xs text-slate-400">No unpaid expenses, EMIs or subscriptions are due in the next three days.</p>
         </div>
       </GlassCard>
     );

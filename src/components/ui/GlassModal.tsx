@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useId, useLayoutEffect, useRef } from 'react';
 import { X } from 'lucide-react';
 
 interface GlassModalProps {
@@ -18,13 +18,23 @@ export const GlassModal: React.FC<GlassModalProps> = ({
   children,
   maxWidth = 'md',
 }) => {
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && isOpen) onClose();
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  const subtitleId = useId();
+
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    if (!isOpen || !dialog) return;
+
+    const previousFocus = document.activeElement;
+    dialog.showModal();
+    return () => {
+      dialog.close();
+      if (previousFocus instanceof HTMLElement && previousFocus.isConnected) {
+        previousFocus.focus({ preventScroll: true });
+      }
     };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose]);
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -37,40 +47,45 @@ export const GlassModal: React.FC<GlassModalProps> = ({
   }[maxWidth];
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      {/* Frosted Backdrop */}
-      <div
-        className="fixed inset-0 bg-black/60 backdrop-blur-md transition-opacity"
-        onClick={onClose}
-      />
-
-      {/* Modal Dialog */}
-      <div
-        className={`relative w-full ${widthClass} bg-slate-900/85 backdrop-blur-2xl border border-white/20 rounded-2xl shadow-2xl overflow-hidden z-10 animate-in fade-in zoom-in-95 duration-200`}
-      >
-        {/* Glow ambient ring */}
-        <div className="absolute -top-24 -right-24 w-48 h-48 bg-purple-500/20 rounded-full blur-3xl pointer-events-none" />
-        <div className="absolute -bottom-24 -left-24 w-48 h-48 bg-indigo-500/20 rounded-full blur-3xl pointer-events-none" />
-
-        {/* Header */}
-        <div className="px-6 py-5 border-b border-white/10 flex items-center justify-between relative z-10">
-          <div>
-            <h3 className="text-lg font-bold text-white tracking-tight">{title}</h3>
-            {subtitle && <p className="text-xs text-slate-400 mt-0.5">{subtitle}</p>}
+    <dialog
+      ref={dialogRef}
+      aria-labelledby={titleId}
+      aria-describedby={subtitle ? subtitleId : undefined}
+      className={`glass-panel ${widthClass} m-auto w-[calc(100%-2rem)] max-h-[calc(100dvh-2rem)] overflow-hidden rounded-3xl p-0 text-[color:var(--ink)] backdrop:bg-black/60 backdrop:backdrop-blur-sm`}
+      onCancel={(event) => {
+        event.preventDefault();
+        onClose();
+      }}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <div className="flex max-h-[calc(100dvh-2rem)] flex-col">
+        <div className="flex shrink-0 items-start justify-between gap-4 border-b border-[color:var(--line)] px-5 py-4 sm:px-6 sm:py-5">
+          <div className="min-w-0">
+            <h2 id={titleId} className="text-lg font-semibold tracking-tight">
+              {title}
+            </h2>
+            {subtitle && (
+              <p id={subtitleId} className="mt-1 text-sm text-[color:var(--muted)]">
+                {subtitle}
+              </p>
+            )}
           </div>
           <button
+            type="button"
+            aria-label="Close dialog"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition-colors"
+            className="glass-btn-secondary grid size-9 shrink-0 place-items-center rounded-full"
           >
-            <X className="w-5 h-5" />
+            <X className="size-4" aria-hidden="true" />
           </button>
         </div>
 
-        {/* Content */}
-        <div className="px-6 py-5 max-h-[80vh] overflow-y-auto relative z-10">
+        <div className="min-h-0 overflow-y-auto overscroll-contain px-5 py-5 sm:px-6">
           {children}
         </div>
       </div>
-    </div>
+    </dialog>
   );
 };

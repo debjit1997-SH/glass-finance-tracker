@@ -16,12 +16,9 @@ export function QuickEntry() {
   const [message, setMessage] = useState('');
   return (
     <GlassCard className="p-5">
-      <div className="mb-4">
-        <p className="eyebrow">Less typing, more living</p>
-        <h3 className="font-semibold mt-1">Quick entry</h3>
-      </div>
+      <h3 className="mb-4 text-base font-semibold tracking-tight">Quick entry</h3>
       <form
-        className="grid sm:grid-cols-2 xl:grid-cols-4 gap-3"
+        className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4"
         onSubmit={async (e) => {
           e.preventDefault();
           setBusy(true);
@@ -58,10 +55,10 @@ export function QuickEntry() {
           }
         }}
       >
-        <label className="text-xs text-slate-400">
+        <label className="min-w-0 text-xs font-medium text-[color:var(--muted)]">
           Type
           <select
-            className="glass-input w-full mt-1"
+            className="glass-input mt-1 w-full text-sm"
             value={kind}
             onChange={(e) => setKind(e.target.value)}
           >
@@ -69,33 +66,33 @@ export function QuickEntry() {
             <option>Income</option>
           </select>
         </label>
-        <label className="text-xs text-slate-400">
+        <label className="min-w-0 text-xs font-medium text-[color:var(--muted)]">
           Name
           <input
             required
-            className="glass-input w-full mt-1"
+            className="glass-input mt-1 w-full text-sm"
             placeholder="Coffee, salary…"
             value={name}
             onChange={(e) => setName(e.target.value)}
           />
         </label>
-        <label className="text-xs text-slate-400">
+        <label className="min-w-0 text-xs font-medium text-[color:var(--muted)]">
           Amount ({settings.currency})
           <input
             type="number"
             required
             min="0.01"
             step="0.01"
-            className="glass-input w-full mt-1"
+            className="glass-input mt-1 w-full text-sm"
             value={amount}
             onChange={(e) => setAmount(e.target.value)}
           />
         </label>
-        <label className="text-xs text-slate-400">
+        <label className="min-w-0 text-xs font-medium text-[color:var(--muted)]">
           Account
           <select
             required
-            className="glass-input w-full mt-1"
+            className="glass-input mt-1 w-full text-sm"
             value={account}
             onChange={(e) => setAccount(e.target.value)}
           >
@@ -107,21 +104,21 @@ export function QuickEntry() {
             ))}
           </select>
         </label>
-        <label className="text-xs text-slate-400">
+        <label className="min-w-0 text-xs font-medium text-[color:var(--muted)]">
           Date
           <input
             type="date"
             required
-            className="glass-input w-full mt-1"
+            className="glass-input mt-1 min-w-0 w-full text-sm"
             value={date}
             onChange={(e) => setDate(e.target.value)}
           />
         </label>
         {kind === 'Expense' && (
-          <label className="text-xs text-slate-400">
+          <label className="min-w-0 text-xs font-medium text-[color:var(--muted)]">
             Category
             <select
-              className="glass-input w-full mt-1"
+              className="glass-input mt-1 w-full text-sm"
               value={category}
               onChange={(e) => setCategory(e.target.value)}
             >
@@ -134,23 +131,25 @@ export function QuickEntry() {
             </select>
           </label>
         )}
-        <label className="flex gap-2 items-center text-sm">
+        <label className="flex min-h-10 items-center gap-2 self-end text-sm">
           <input
             type="checkbox"
+            className="size-4 accent-[var(--accent)]"
             checked={paid}
             onChange={(e) => setPaid(e.target.checked)}
           />
           {kind === 'Income' ? 'Already received' : 'Already paid'}
         </label>
         <button
+          type="submit"
           disabled={busy || !name.trim()}
-          className="glass-btn-primary rounded-xl px-5 py-3 self-end"
+          className="glass-btn-primary self-end rounded-xl px-5 py-2.5 text-sm font-semibold"
         >
           {busy ? 'Saving…' : 'Save entry'}
         </button>
       </form>
       {message && (
-        <p role="status" className="text-sm mt-3">
+        <p role="status" className="mt-3 text-sm text-[color:var(--muted)]">
           {message}
         </p>
       )}

@@ -280,11 +280,7 @@ export const SavingsGoalsPage: React.FC<SavingsGoalsPageProps> = ({ onOpenAddGoa
                   </div>
                   <div className="w-full bg-slate-800 rounded-full h-2.5 overflow-hidden">
                     <div
-                      className={`h-full rounded-full transition-all duration-500 ${
-                        isDone
-                          ? 'bg-emerald-500 shadow-glass-glow-emerald'
-                          : 'bg-gradient-to-r from-purple-500 to-indigo-500'
-                      }`}
+                      className="h-full rounded-full bg-[color:var(--accent)] transition-[width] duration-500"
                       style={{ width: `${goal.percentCompleted}%` }}
                     />
                   </div>
@@ -299,7 +295,7 @@ export const SavingsGoalsPage: React.FC<SavingsGoalsPageProps> = ({ onOpenAddGoa
                     setContributingGoal(goal);
                     setContributionAmount(goal.monthlyRequired.toString());
                   }}
-                  className="px-3 py-1.5 rounded-xl bg-purple-600/30 text-purple-200 hover:bg-purple-600/40 border border-purple-500/40 text-xs font-semibold flex items-center gap-1.5 transition-colors"
+                  className="glass-btn-secondary px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors"
                 >
                   <Coins className="w-3.5 h-3.5 text-purple-300" />
                   <span>Add Contribution</span>

@@ -176,9 +176,10 @@ export const AccountsPage: React.FC<AccountsPageProps> = ({
           <button
             key={type}
             onClick={() => setFilterType(type)}
+            aria-pressed={filterType === type}
             className={`px-3 py-1.5 rounded-xl text-xs font-semibold capitalize whitespace-nowrap transition-all ${
               filterType === type
-                ? 'bg-purple-600/30 text-white border border-purple-500/40 shadow-sm'
+                ? 'bg-[color:var(--accent-soft)] text-[color:var(--accent)] border border-[color:var(--accent-border)]'
                 : 'text-slate-400 hover:text-white hover:bg-white/5 border border-transparent'
             }`}
           >

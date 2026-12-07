@@ -1,5 +1,4 @@
-import React from 'react';
-import { Calendar as CalendarIcon } from 'lucide-react';
+import React, { useId } from 'react';
 
 interface GlassDatePickerProps
   extends Omit<React.InputHTMLAttributes<HTMLInputElement>, 'type'> {
@@ -12,39 +11,44 @@ export const GlassDatePicker: React.FC<GlassDatePickerProps> = ({
   label,
   error,
   helperText,
-  value,
-  onChange,
   className = '',
+  id,
   required,
+  'aria-describedby': describedBy,
+  'aria-invalid': invalid,
   ...props
 }) => {
+  const generatedId = useId();
+  const inputId = id ?? generatedId;
+  const message = error || helperText;
+  const messageId = `${inputId}-message`;
+  const description = [describedBy, message ? messageId : undefined]
+    .filter(Boolean)
+    .join(' ');
+
   return (
-    <div className="flex flex-col gap-1.5 w-full">
+    <div className="flex w-full min-w-0 flex-col gap-1.5">
       {label && (
-        <label className="text-xs font-semibold uppercase tracking-wider text-slate-300 flex items-center justify-between">
-          <span>
-            {label} {required && <span className="text-rose-400">*</span>}
-          </span>
-          <span className="text-[10px] text-slate-400 font-normal lowercase">Calendar Picker</span>
+        <label htmlFor={inputId} className="text-xs font-medium text-[color:var(--muted)]">
+          {label} {required && <span className="text-rose-400" aria-hidden="true">*</span>}
         </label>
       )}
 
-      <div className="relative flex items-center">
-        <input
-          type="date"
-          value={value}
-          onChange={onChange}
-          required={required}
-          className={`glass-input w-full pl-10 pr-3 text-sm focus:outline-none ${
-            error ? 'border-rose-500/50 focus:border-rose-500 focus:ring-rose-500/20' : ''
-          } ${className}`}
-          {...props}
-        />
-        <CalendarIcon className="w-4 h-4 text-purple-400 absolute left-3.5 pointer-events-none opacity-80" />
-      </div>
+      <input
+        {...props}
+        id={inputId}
+        type="date"
+        required={required}
+        aria-invalid={error ? true : invalid}
+        aria-describedby={description || undefined}
+        className={`glass-input min-w-0 w-full text-sm ${className}`}
+      />
 
-      {helperText && !error && <span className="text-[11px] text-slate-400">{helperText}</span>}
-      {error && <span className="text-[11px] text-rose-400 font-medium">{error}</span>}
+      {message && (
+        <span id={messageId} className={`text-xs ${error ? 'text-rose-400' : 'text-[color:var(--muted)]'}`}>
+          {message}
+        </span>
+      )}
     </div>
   );
 };
