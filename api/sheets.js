@@ -4,6 +4,13 @@ import {
   readBody,
   send,
 } from '../server/finance-auth.js';
+
+const reads = ['read', 'readMany', 'readFlowMonth', 'readFlowPlans'];
+const mutations = [
+  'create', 'update', 'delete', 'adjustBalance',
+  'saveFlowOpening', 'saveFlowEntry', 'deleteFlowEntry',
+];
+
 export default async function handler(req, res) {
   if (!validSession(req))
     return send(res, 401, { error: 'Sign in to access your records.' });
@@ -33,21 +40,10 @@ export default async function handler(req, res) {
             sheet: query.get('sheet'),
           }
         : await readBody(req);
-    const allowed = [
-      'read',
-      'readMany',
-      'capabilities',
-      'create',
-      'update',
-      'delete',
-      'previewAdjustment',
-      'adjustBalance',
-    ];
+    const allowed = [...reads, ...mutations, 'capabilities', 'previewAdjustment'];
     if (!allowed.includes(input.action))
       return send(res, 400, { error: 'Unknown action' });
-    const mutation = ['create', 'update', 'delete', 'adjustBalance'].includes(
-      input.action
-    );
+    const mutation = mutations.includes(input.action);
     const body = {
       action: mutation ? 'verifiedMutation' : input.action,
       operation: mutation ? input.action : undefined,
@@ -60,6 +56,9 @@ export default async function handler(req, res) {
       token,
       accountId: input.accountId,
       targetCents: input.targetCents,
+      month: input.month,
+      openingCents: input.openingCents,
+      entry: input.entry,
     };
     const response = await fetch(endpoint, {
       method: 'POST',
@@ -67,7 +66,7 @@ export default async function handler(req, res) {
       body: JSON.stringify(body),
       redirect: 'follow',
       signal: AbortSignal.timeout(
-        ['read', 'readMany'].includes(input.action) ? 45000 : 25000
+        reads.includes(input.action) ? 45000 : 25000
       ),
     });
     if (!response.ok)
