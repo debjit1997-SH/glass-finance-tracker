@@ -29,6 +29,7 @@ const rules = await import(moduleURL('services/financeRules.ts'));
 const renewals = await import(moduleURL('services/recurringBills.ts'));
 const sheetNotes = await import(moduleURL('services/sheetNotes.ts'));
 const calc = await import(moduleURL('services/calculations.ts'));
+const flow = await import(moduleURL('services/flowPlanner.ts'));
 const db = await import(moduleURL('services/db.ts'));
 const locked = await import(moduleURL('services/db.ts', false));
 const memory = new Map();
@@ -539,4 +540,62 @@ test('only completed tagged transfers contribute to a goal on top of saved money
   assert.equal(progress.transferredAmount, 125);
   assert.equal(progress.savedAmount, 1325);
   assert.equal(progress.percentCompleted, 27);
+});
+
+test('Flow Planner records actuals once, keeps zero distinct from pending, and orders rows by date', () => {
+  const entries = [
+    { id: 'invoice', date: '2027-01-20', kind: 'income', plannedCents: 100_00, actualCents: null },
+    { id: 'rent', date: '2027-01-02', kind: 'expense', plannedCents: 150_00, actualCents: 160_25 },
+    { id: 'salary', date: '2027-01-05', kind: 'income', plannedCents: 80_00, actualCents: 75_50 },
+    { id: 'waived', date: '2027-01-05', kind: 'expense', plannedCents: 10_00, actualCents: 0 },
+  ];
+  const result = flow.calculateFlow({ month: '2027-01', openingCents: 100_00, entries });
+  assert.deepEqual(result.rows.map(row => [row.id, row.balanceCents]), [
+    ['rent', -6025], ['salary', 1525], ['waived', 1525], ['invoice', 11525],
+  ]);
+  assert.equal(result.inHandCents, 1525);
+  assert.equal(result.closingCents, 11525);
+  assert.equal(result.paidCents, 16025);
+  assert.equal(result.expenseCents, 16000);
+  assert.equal(result.incomeCents, 18000);
+  assert.equal(result.receivedCents, 7550);
+  assert.equal(entries[0].id, 'invoice');
+});
+
+test('Flow Planner parses exact paise and rejects unintended rounding or invalid input', () => {
+  for (const [raw, expected] of [['0', 0], ['.05', 5], [' 1.1 ', 110], ['999999999.99', 99999999999]]) {
+    assert.equal(flow.parseFlowAmount(raw), expected);
+  }
+  for (const invalid of ['', '-1', '4.125', '1e3', 'Infinity', '1000000000']) {
+    assert.equal(flow.parseFlowAmount(invalid), null);
+  }
+  assert.equal(flow.flowMonthLabel('2027-01'), 'January 2027');
+  assert.match(flow.formatFlowMoney(1500045), /15,000\.45/);
+});
+
+test('JSON export includes independent plans from supported deployments and keeps older exports readable', async (t) => {
+  let supportsPlanner = true;
+  let failPlanner = false;
+  let plannerReads = 0;
+  const plan = { month: '2027-01', openingCents: 80000, openingRevision: 'sample-revision', entries: [] };
+  t.mock.method(global, 'fetch', async (url, options) => {
+    if (String(url).endsWith('?action=capabilities')) {
+      return Response.json({ success: true, ...(supportsPlanner && { flowPlanner: true }) });
+    }
+    if (options?.method === 'POST') {
+      assert.equal(JSON.parse(options.body).action, 'readFlowPlans');
+      plannerReads++;
+      return failPlanner
+        ? Response.json({ success: false, error: 'Planner unavailable' }, { status: 503 })
+        : Response.json({ success: true, data: [plan] });
+    }
+    return Response.json([]);
+  });
+  assert.deepEqual((await db.exportDatabase()).flowPlans, [plan]);
+  supportsPlanner = false;
+  assert.equal((await db.exportDatabase()).flowPlans, undefined);
+  assert.equal(plannerReads, 1);
+  supportsPlanner = true;
+  failPlanner = true;
+  await assert.rejects(db.exportDatabase(), /planner|export|503/i);
 });

@@ -42,6 +42,12 @@ Goal links, transfer tags and renewal history use a versioned suffix in the exis
 
 No bank-PDF import, paid AI/API or database replacement is included. Existing Google/Vercel service limits still apply.
 
+## Deploying Flow Planner
+
+Update the existing Apps Script web app deployment to a new version of `apps-script/Code.gs`, then deploy the matching Vercel frontend and API. If you create a new deployment URL, update `GAS_WEB_APP_URL` in Vercel. The existing Apps Script properties and Vercel secret must still match. Flow Planner uses the standard verified backup and write settings, including `VITE_ENABLE_UPGRADE_WRITES=true` on a deployment where users can save. Already verified v2 Sheets need no schema upgrade for Flow Planner.
+
+The first explicit save creates the dedicated **Flow Planner** worksheet. Opening a month and exporting records are read-only. If an unrelated worksheet already has that name, choose a different name for it in Sheets before activating the planner. Planner records are included in the full spreadsheet backup and the app's **Export your records** JSON export.
+
 ## Added columns and tables
 
 All old schema names remain. New table: `EMI Payments`.

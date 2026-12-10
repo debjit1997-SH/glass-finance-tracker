@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef } from 'react';
 import {
   ArrowDownLeft, ArrowLeftRight, ArrowRight, ArrowUpRight, BadgePercent,
-  Calculator, CalendarDays, CreditCard, LayoutDashboard, LogOut, PieChart, Repeat,
+  Calculator, CalendarDays, CalendarRange, CreditCard, LayoutDashboard, LogOut, PieChart, Repeat,
   Target, TrendingUp, Wallet, X, type LucideIcon,
 } from 'lucide-react';
 import { useFinance } from '../../context/FinanceContext';
@@ -9,7 +9,7 @@ import { useFinance } from '../../context/FinanceContext';
 export type NavTab =
   | 'dashboard' | 'accounts' | 'account-adjustment' | 'income' | 'expenses'
   | 'budget' | 'emi' | 'transfers' | 'credit-cards' | 'savings-goals'
-  | 'net-worth' | 'recurring-bills' | 'tax-saver' | 'runway';
+  | 'net-worth' | 'recurring-bills' | 'tax-saver' | 'runway' | 'flow-planner';
 
 const navigation: { label: string; items: { id: NavTab; label: string; icon: LucideIcon }[] }[] = [
   {
@@ -35,6 +35,7 @@ const navigation: { label: string; items: { id: NavTab; label: string; icon: Luc
   {
     label: 'Plan',
     items: [
+      { id: 'flow-planner', label: 'Flow Planner', icon: CalendarRange },
       { id: 'savings-goals', label: 'Savings Goals', icon: Target },
       { id: 'net-worth', label: 'Net Worth', icon: TrendingUp },
       { id: 'tax-saver', label: '80C / 80D Tax', icon: BadgePercent },

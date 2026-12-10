@@ -222,6 +222,7 @@ export const PAGE_STORE_MAP: Record<string, db.StoreName[]> = {
   ],
   'recurring-bills': ['recurringBills', 'accounts'],
   'tax-saver': ['taxSavings'],
+  'flow-planner': [], // The planner loads only its independent monthly worksheet data.
   runway: ['accounts', 'expenses', 'incomes', 'emis', 'emiPayments'],
 };
 

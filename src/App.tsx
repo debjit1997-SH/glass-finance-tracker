@@ -72,6 +72,11 @@ const TaxSaverPage = React.lazy(() =>
     default: module.TaxSaverPage,
   }))
 );
+const FlowPlannerPage = React.lazy(() =>
+  import('./pages/FlowPlannerPage').then((module) => ({
+    default: module.FlowPlannerPage,
+  }))
+);
 const CashflowRunwayPage = React.lazy(() =>
   import('./pages/CashflowRunwayPage').then((module) => ({
     default: module.CashflowRunwayPage,
@@ -168,6 +173,8 @@ function MainApp({ onSignOut }: { onSignOut: () => Promise<void> }) {
         );
       case 'tax-saver':
         return <TaxSaverPage onOpenAddTax={() => setIsAddTaxOpen(true)} />;
+      case 'flow-planner':
+        return <FlowPlannerPage />;
       case 'runway':
         return <CashflowRunwayPage />;
       default:
@@ -196,6 +203,7 @@ function MainApp({ onSignOut }: { onSignOut: () => Promise<void> }) {
         />
         <div className="workspace-surface">
           <GlassNavbar
+            plannerActive={activeTab === 'flow-planner'}
             onOpenNavigation={() => setIsMobileNavOpen(true)}
             isNavigationOpen={isMobileNavOpen}
             onOpenBackup={() => setIsBackupOpen(true)}

@@ -1,3 +1,4 @@
+import { readAllFlowPlans } from './flowPlannerStore';
 import { localDate, financialYearForDate } from './financeRules';
 import { isRecurringRenewalHistory } from './recurringBills';
 import { decodeSheetNote, encodeSheetNote } from './sheetNotes';
@@ -1151,6 +1152,17 @@ export async function clearStore(storeName: StoreName): Promise<void> {
   );
 }
 
+async function exportFlowPlans() {
+  // Older deployed scripts predate the independent planner dataset.
+  const response = await fetch(GAS_WEB_APP_URL + '?action=capabilities', {
+    signal: AbortSignal.timeout(30000),
+  });
+  if (!response.ok) throw new Error('Could not verify which datasets are available to export.');
+  const capabilities = await response.json();
+  if (capabilities?.success !== true) throw new Error('Could not verify the Apps Script capabilities.');
+  return capabilities.flowPlanner === true ? readAllFlowPlans() : undefined;
+}
+
 export async function exportDatabase(): Promise<AppDatabaseSchema> {
   const [
     accounts,
@@ -1167,6 +1179,7 @@ export async function exportDatabase(): Promise<AppDatabaseSchema> {
     budgetCategories,
     netWorthSnapshots,
     rawSettings,
+    flowPlans,
   ] = await Promise.all([
     getAllFromStore<Account>('accounts'),
     getAllFromStore<Income>('incomes'),
@@ -1182,6 +1195,7 @@ export async function exportDatabase(): Promise<AppDatabaseSchema> {
     getAllFromStore<BudgetCategory>('budgetCategories'),
     getAllFromStore<NetWorthSnapshot>('netWorthSnapshots'),
     getAllFromStore<any>('settings'),
+    exportFlowPlans(),
   ]);
 
   const settingsObj: any = {};
@@ -1217,6 +1231,7 @@ export async function exportDatabase(): Promise<AppDatabaseSchema> {
     budgetCategories,
     netWorthSnapshots,
     settings,
+    ...(flowPlans === undefined ? {} : { flowPlans }),
   };
 }
 

@@ -10,6 +10,7 @@ import { FinanceBrand } from './GlassSidebar';
 import { ThemeToggle } from './ThemeToggle';
 
 interface GlassNavbarProps {
+  plannerActive: boolean;
   onOpenNavigation: () => void;
   isNavigationOpen: boolean;
   onOpenBackup: () => void;
@@ -19,7 +20,7 @@ interface GlassNavbarProps {
 }
 
 export function GlassNavbar({
-  onOpenNavigation, isNavigationOpen, onOpenBackup,
+  plannerActive, onOpenNavigation, isNavigationOpen, onOpenBackup,
   onOpenAddExpense, onOpenAddIncome, onOpenAddTransfer,
 }: GlassNavbarProps) {
   const {
@@ -106,7 +107,7 @@ export function GlassNavbar({
         </div>
 
         <div className="workspace-actions">
-          <div className="workspace-sync">
+          {!plannerActive && <div className="workspace-sync">
             {syncStatus === 'error' ? (
               <button type="button" onClick={() => setShowHelpModal(true)} className="workspace-sync-error" aria-label="Sync needs attention">
                 <AlertTriangle size={14} aria-hidden="true" />
@@ -128,12 +129,12 @@ export function GlassNavbar({
             >
               <RefreshCw size={16} className={isSyncing ? 'animate-spin' : undefined} aria-hidden="true" />
             </button>
-          </div>
+          </div>}
           <ThemeToggle />
           <button type="button" onClick={onOpenBackup} className="workspace-icon-button workspace-backup" aria-label="Backup and restore" title="Backup and restore">
             <Database size={17} aria-hidden="true" />
           </button>
-          <div ref={quickMenuRef} className="workspace-entry">
+          {!plannerActive && <div ref={quickMenuRef} className="workspace-entry">
             <button
               ref={quickButtonRef}
               type="button"
@@ -160,11 +161,11 @@ export function GlassNavbar({
                 ))}
               </div>
             )}
-          </div>
+          </div>}
         </div>
       </header>
 
-      {syncStatus === 'error' && syncError && (
+      {!plannerActive && syncStatus === 'error' && syncError && (
         <div className="workspace-sync-notice" role="status">
           <AlertTriangle size={17} className="shrink-0" aria-hidden="true" />
           <div className="flex-1 min-w-0 break-words"><strong>Google Sheets sync</strong> {syncError}</div>

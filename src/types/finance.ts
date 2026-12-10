@@ -1,3 +1,5 @@
+import type { FlowMonth } from '../services/flowPlanner';
+
 export type AccountType = 'bank' | 'cash' | 'credit_card' | 'investment' | 'wallet';
 
 export interface Account {
@@ -230,6 +232,7 @@ export interface UserSettings {
 }
 
 export interface AppDatabaseSchema {
+  flowPlans?: FlowMonth[];
   version: number;
   exportedAt: string;
   accounts: Account[];

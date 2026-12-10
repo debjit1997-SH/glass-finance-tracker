@@ -23,6 +23,7 @@ export function artworkForTab(tab: NavTab): Artwork {
     case 'savings-goals':
     case 'net-worth':
     case 'tax-saver':
+    case 'flow-planner':
     case 'runway':
       return 'planning';
     default:

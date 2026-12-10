@@ -138,6 +138,15 @@ const SCHEMA = {
 };
 const AURA_VERSION = 2;
 const DELETED = '_DeletedAt';
+const FLOW_SHEET = 'Flow Planner';
+const FLOW_RECORD_TYPE = 'AuraFinance.FlowPlanner.v1';
+const FLOW_HEADERS = [
+  'id', FLOW_RECORD_TYPE, 'Month', 'Date', 'Description', 'Kind',
+  'OpeningCents', 'PlannedCents', 'ActualCents', DELETED,
+];
+const FLOW_READS = ['readFlowMonth', 'readFlowPlans'];
+const FLOW_WRITES = ['saveFlowOpening', 'saveFlowEntry', 'deleteFlowEntry'];
+const FLOW_MAX_CENTS = 99999999999;
 
 function spreadsheet_() {
   const id =
@@ -392,8 +401,9 @@ function doPost(e) {
     const ss = spreadsheet_(),
       props = PropertiesService.getScriptProperties();
     // Verification and write share one execution; unsupported older deployments fail closed.
-    if (body.action === 'verifiedMutation') {
-      if (!['create', 'update', 'delete', 'adjustBalance'].includes(body.operation))
+    const verified = body.action === 'verifiedMutation';
+    if (verified) {
+      if (!['create', 'update', 'delete', 'adjustBalance', ...FLOW_WRITES].includes(body.operation))
         throw new Error('Unknown mutation operation.');
       if (props.getProperty('AURA_SCHEMA_VERSION') !== '2' ||
           props.getProperty('AURA_WRITES_ENABLED') !== 'true' ||
@@ -407,10 +417,18 @@ function doPost(e) {
         success: true,
         version: AURA_VERSION,
         accountAdjustment: true,
+        flowPlanner: true,
         schemaReady: props.getProperty('AURA_SCHEMA_VERSION') === '2',
         writesEnabled: props.getProperty('AURA_WRITES_ENABLED') === 'true',
         backupCreated: Boolean(props.getProperty('AURA_BACKUP_ID')),
       });
+    if (FLOW_READS.includes(body.action) || FLOW_WRITES.includes(body.action)) {
+      if (FLOW_WRITES.includes(body.action) && !verified)
+        throw new Error('Verified backup and enabled writes are required.');
+      lock = LockService.getScriptLock();
+      lock.waitLock(15000);
+      return jsonResponse(flowPlanner_(ss, body));
+    }
     if (body.action === 'readMany') {
       if (!Array.isArray(body.sheets) || !body.sheets.length ||
           body.sheets.length > Object.keys(SCHEMA).length ||
@@ -588,6 +606,197 @@ function jsonResponse(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(
     ContentService.MimeType.JSON
   );
+}
+
+function flowMonth_(value) {
+  if (typeof value !== 'string' || !/^(?!0000)\d{4}-(0[1-9]|1[0-2])$/.test(value))
+    throw new Error('Choose a valid planner month.');
+  return value;
+}
+
+function flowDate_(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value))
+    throw new Error('Enter a valid planner date.');
+  const stamp = Date.parse(value + 'T00:00:00Z');
+  if (!Number.isFinite(stamp) || new Date(stamp).toISOString().slice(0, 10) !== value)
+    throw new Error('Enter a valid planner date.');
+  return value;
+}
+
+function flowAmount_(value, minimum) {
+  if (!Number.isSafeInteger(value) || value < minimum || value > FLOW_MAX_CENTS)
+    throw new Error('Enter a valid planner amount with up to two decimal places.');
+  return value;
+}
+
+function flowEntryId_(value) {
+  if (typeof value !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,179}$/.test(value) || value.startsWith('opening-'))
+    throw new Error('The planner entry needs a valid, stable ID.');
+  return value;
+}
+
+function flowOpeningRow_(month, amount) {
+  const validMonth = flowMonth_(month);
+  return {
+    id: 'opening-' + validMonth,
+    [FLOW_RECORD_TYPE]: 'opening',
+    Month: validMonth,
+    OpeningCents: flowAmount_(amount, 0),
+  };
+}
+
+function flowEntryRow_(entry) {
+  if (!entry || typeof entry !== 'object') throw new Error('Enter a planner entry.');
+  const date = flowDate_(entry.date);
+  const description = typeof entry.description === 'string' ? entry.description.trim() : '';
+  if (!description || description.length > 160)
+    throw new Error('Enter a description of 1 to 160 characters.');
+  if (entry.kind !== 'income' && entry.kind !== 'expense')
+    throw new Error('Choose income or expense.');
+  return {
+    id: flowEntryId_(entry.id),
+    [FLOW_RECORD_TYPE]: 'entry',
+    Month: flowMonth_(date.slice(0, 7)),
+    Date: date,
+    Description: description,
+    Kind: entry.kind,
+    PlannedCents: flowAmount_(entry.plannedCents, 1),
+    ActualCents: entry.actualCents === null ? '' : flowAmount_(entry.actualCents, 0),
+  };
+}
+
+function flowEntryFromRow_(row) {
+  return {
+    id: row.id,
+    date: row.Date,
+    description: row.Description,
+    kind: row.Kind,
+    plannedCents: row.PlannedCents,
+    actualCents: row.ActualCents === '' ? null : row.ActualCents,
+    revision: row._revision,
+  };
+}
+
+function flowRows_(ss, sheet) {
+  if (!sheet) return [];
+  const range = sheet.getDataRange();
+  const values = range.getValues(), formulas = range.getFormulas();
+  if (values[0].length !== FLOW_HEADERS.length ||
+      FLOW_HEADERS.some((header, i) => values[0][i] !== header || formulas[0][i])) {
+    throw new Error('A sheet named Flow Planner already exists with a different layout. Review or rename it in Sheets before using the planner.');
+  }
+  const records = [];
+  const ids = new Set();
+  for (let i = 1; i < values.length; i++) {
+    if (formulas[i].some(Boolean)) throw new Error('Flow Planner contains a formula. Review the worksheet before saving.');
+    if (values[i].every((value) => value === '')) continue;
+    const row = rowObject_(ss, FLOW_HEADERS, values[i], formulas[i]);
+    const type = row[FLOW_RECORD_TYPE];
+    if (type !== 'opening' && type !== 'entry') throw new Error('Flow Planner contains an unrecognized record.');
+    const canonical = type === 'opening'
+      ? flowOpeningRow_(row.Month, row.OpeningCents)
+      : flowEntryRow_(flowEntryFromRow_(row));
+    if (FLOW_HEADERS.some((header) => header !== DELETED && (canonical[header] ?? '') !== row[header]) || ids.has(row.id))
+      throw new Error('Flow Planner contains an invalid or duplicate record. Review the worksheet before saving.');
+    ids.add(row.id);
+    records.push({ row, sheetRow: i + 1 });
+  }
+  return records;
+}
+
+function flowPlans_(records, month) {
+  const plans = new Map();
+  const emptyPlan = (key) => ({ month: key, openingCents: 0, entries: [] });
+  if (month) plans.set(month, emptyPlan(month));
+  for (const { row } of records) {
+    if (row[DELETED] || (month && row.Month !== month)) continue;
+    if (!plans.has(row.Month)) plans.set(row.Month, emptyPlan(row.Month));
+    const plan = plans.get(row.Month);
+    if (row[FLOW_RECORD_TYPE] === 'opening') {
+      plan.openingCents = row.OpeningCents;
+      plan.openingRevision = row._revision;
+    } else {
+      plan.entries.push(flowEntryFromRow_(row));
+    }
+  }
+  return month ? plans.get(month) : [...plans.values()].sort((a, b) => a.month.localeCompare(b.month));
+}
+
+function flowConflict_() {
+  return {
+    success: false,
+    code: 'CONFLICT',
+    error: 'This planner record has changed. Refresh the month before trying again.',
+  };
+}
+
+function flowValues_(row) {
+  return FLOW_HEADERS.map((column) => {
+    const value = row[column] ?? '';
+    // Keep ISO dates, IDs and descriptions literal regardless of the Sheet locale.
+    return typeof value === 'string' && value ? "'" + value : value;
+  });
+}
+
+function flowPlanner_(ss, body) {
+  const action = body.action;
+  const month = action === 'readFlowMonth' ? flowMonth_(body.month) : undefined;
+  const deleting = action === 'deleteFlowEntry';
+  const saving = action === 'saveFlowOpening' || action === 'saveFlowEntry';
+  const draft = action === 'saveFlowOpening'
+    ? flowOpeningRow_(body.month, body.openingCents)
+    : action === 'saveFlowEntry' ? flowEntryRow_(body.entry) : undefined;
+  const id = deleting ? flowEntryId_(body.id) : draft?.id;
+  const revision = body.expectedRevision;
+  if ((deleting || (saving && revision !== undefined)) && (typeof revision !== 'string' || !revision))
+    return flowConflict_();
+
+  let sheet = ss.getSheetByName(FLOW_SHEET);
+  const records = flowRows_(ss, sheet);
+  if (!saving && !deleting) return { success: true, data: flowPlans_(records, month) };
+
+  const existing = records.find(({ row }) => row.id === id);
+  const current = existing?.row;
+  if (current?.[DELETED]) {
+    if (deleting) return { success: true, id, revision: current._revision, archived: true };
+    return flowConflict_();
+  }
+  if (revision && current?._revision !== revision) return flowConflict_();
+  if (current && !revision) {
+    if (Object.keys(draft).every((column) => draft[column] === current[column]))
+      return { success: true, id, revision: current._revision, duplicate: true };
+    return flowConflict_();
+  }
+
+  const target = deleting ? { ...current, [DELETED]: new Date().toISOString() } : draft;
+  try {
+    const values = flowValues_(target);
+    let rowNumber;
+    if (!sheet) {
+      sheet = ss.insertSheet(FLOW_SHEET);
+      sheet.getRange(1, 1, 2, FLOW_HEADERS.length).setValues([FLOW_HEADERS, values]);
+      rowNumber = 2;
+    } else if (existing) {
+      rowNumber = existing.sheetRow;
+      sheet.getRange(rowNumber, 1, 1, FLOW_HEADERS.length).setValues([values]);
+    } else {
+      sheet.appendRow(values);
+      rowNumber = sheet.getLastRow();
+    }
+    SpreadsheetApp.flush();
+    const range = sheet.getRange(rowNumber, 1, 1, FLOW_HEADERS.length);
+    const formulas = range.getFormulas()[0];
+    const saved = rowObject_(ss, FLOW_HEADERS, range.getValues()[0], formulas);
+    if (formulas.some(Boolean) || FLOW_HEADERS.some((column) => (target[column] ?? '') !== saved[column]))
+      throw new Error('Saved values did not match.');
+    return { success: true, id, revision: saved._revision, archived: deleting };
+  } catch (_) {
+    return {
+      success: false,
+      code: 'UNCERTAIN',
+      error: 'The planner save could not be confirmed. Refresh the month before trying again.',
+    };
+  }
 }
 
 // Reconcile a liquid account by adding ONE balancing transaction. Never edits history.

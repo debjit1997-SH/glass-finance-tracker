@@ -39,6 +39,10 @@ function harness() {
         Math.max(1, this.getLastColumn())
       );
     }
+    appendRow(values) {
+      this.getRange(this.getLastRow() + 1, 1, 1, values.length).setValues([values]);
+      return this;
+    }
     getRange(r, c, n = 1, m = 1) {
       const self = this;
       return {
@@ -571,4 +575,140 @@ test('archived adjustment cannot be recreated by retry; preview cannot write whi
   const next = adjustmentRequest(h, 200000);
   assert.equal(next.preview.success, true);
   assert.equal(h.post(next.request).success, false);
+});
+
+const flowEntry = {
+  id: 'flow-entry-1',
+  date: '2026-12-05',
+  description: '=2+2',
+  kind: 'expense',
+  plannedCents: 1_499,
+  actualCents: 0,
+};
+const flowMutation = (h, operation, input) =>
+  h.post({ action: 'verifiedMutation', operation, ...input });
+const authenticateFlowWrites = (h) => {
+  h.context.backupAndUpgrade();
+  h.context.enableWritesAfterReview();
+};
+
+test('viewing and exporting a missing planner are read-only, and first save creates only the planner tab', () => {
+  const h = harness();
+  assert.equal(h.post({ action: 'capabilities' }).flowPlanner, true);
+  assert.deepEqual(h.post({ action: 'readFlowMonth', month: '2026-12' }), {
+    success: true,
+    data: { month: '2026-12', openingCents: 0, entries: [] },
+  });
+  assert.deepEqual(h.post({ action: 'readFlowPlans' }), { success: true, data: [] });
+  assert.equal(h.original.getSheetByName('Flow Planner'), null);
+  assert.equal(h.copies, 0);
+  assert.equal(flowMutation(h, 'saveFlowEntry', { entry: flowEntry }).success, false);
+  assert.equal(h.original.getSheetByName('Flow Planner'), null);
+
+  authenticateFlowWrites(h);
+  const existingSheets = h.original.getSheets().map((sheet) => [sheet.name, JSON.stringify(sheet.cells)]);
+  assert.equal(h.original.getSheetByName('Flow Planner'), null);
+  assert.equal(h.post({ action: 'saveFlowEntry', entry: flowEntry }).success, false);
+  for (const entry of [
+    { ...flowEntry, id: 'opening-2026-12' },
+    { ...flowEntry, date: '2026-02-29' },
+    { ...flowEntry, plannedCents: 0 },
+    { ...flowEntry, plannedCents: 100_000_000_000 },
+    { ...flowEntry, actualCents: 1.2 },
+    { ...flowEntry, description: 'x'.repeat(161) },
+  ]) {
+    assert.equal(flowMutation(h, 'saveFlowEntry', { entry }).success, false);
+  }
+  assert.equal(flowMutation(h, 'saveFlowOpening', { month: '2026-13', openingCents: 0 }).success, false);
+  assert.equal(flowMutation(h, 'saveFlowOpening', { month: '2026-12', openingCents: -1 }).success, false);
+  assert.equal(flowMutation(h, 'deleteFlowEntry', { id: flowEntry.id, expectedRevision: 'missing' }).code, 'CONFLICT');
+  assert.equal(h.original.getSheetByName('Flow Planner'), null);
+
+  const opening = flowMutation(h, 'saveFlowOpening', { month: '2026-12', openingCents: 25_000 });
+  assert.equal(opening.success, true);
+  const planner = h.original.getSheetByName('Flow Planner');
+  assert.equal(h.original.getSheets().length, existingSheets.length + 1);
+  assert.equal(planner.getLastRow(), 2);
+  for (const [name, snapshot] of existingSheets) {
+    assert.equal(JSON.stringify(h.original.getSheetByName(name).cells), snapshot, name);
+  }
+  assert.equal(h.post({ action: 'readFlowMonth', month: '2026-12' }).data.openingRevision, opening.revision);
+});
+
+test('planner records are literal and isolated by month, with safe retries and revisioned edits', () => {
+  const h = harness();
+  authenticateFlowWrites(h);
+  const initialOpening = flowMutation(h, 'saveFlowOpening', { month: '2026-12', openingCents: 0 });
+  assert.equal(flowMutation(h, 'saveFlowOpening', { month: '2026-12', openingCents: 0 }).duplicate, true);
+  assert.equal(flowMutation(h, 'saveFlowOpening', { month: '2026-12', openingCents: 45 }).code, 'CONFLICT');
+  assert.equal(flowMutation(h, 'saveFlowOpening', {
+    month: '2026-12', openingCents: 45, expectedRevision: initialOpening.revision,
+  }).success, true);
+  assert.equal(flowMutation(h, 'saveFlowOpening', {
+    month: '2026-12', openingCents: 5, expectedRevision: initialOpening.revision,
+  }).code, 'CONFLICT');
+
+  const saved = flowMutation(h, 'saveFlowEntry', { entry: flowEntry });
+  assert.equal(saved.success, true);
+  assert.equal(flowMutation(h, 'saveFlowEntry', { entry: flowEntry }).duplicate, true);
+  const different = { ...flowEntry, description: "'0042" };
+  assert.equal(flowMutation(h, 'saveFlowEntry', { entry: different }).code, 'CONFLICT');
+  const planner = h.original.getSheetByName('Flow Planner');
+  assert.equal(planner.getLastRow(), 3);
+  assert.equal(planner.cells[2][4], '=2+2');
+  assert.equal(h.post({ action: 'readFlowMonth', month: '2026-12' }).data.entries[0].actualCents, 0);
+
+  const updated = flowMutation(h, 'saveFlowEntry', {
+    entry: { ...different, date: '2027-01-02', actualCents: null }, expectedRevision: saved.revision,
+  });
+  assert.equal(updated.success, true);
+  assert.notEqual(updated.revision, saved.revision);
+  assert.equal(planner.getLastRow(), 3);
+  assert.equal(planner.cells[2][4], "'0042");
+  assert.equal(flowMutation(h, 'saveFlowEntry', { entry: different, expectedRevision: saved.revision }).code, 'CONFLICT');
+  assert.equal(flowMutation(h, 'saveFlowEntry', { entry: { ...different, id: 'changed-id' }, expectedRevision: updated.revision }).code, 'CONFLICT');
+  assert.equal(flowMutation(h, 'deleteFlowEntry', { id: flowEntry.id, expectedRevision: saved.revision }).code, 'CONFLICT');
+  const plans = h.post({ action: 'readFlowPlans' }).data;
+  assert.deepEqual(plans.map(({ month }) => month), ['2026-12', '2027-01']);
+  assert.equal(plans[0].openingCents, 45);
+  assert.deepEqual(plans[0].entries, []);
+  assert.deepEqual(plans[1].entries, [{ ...different, date: '2027-01-02', actualCents: null, revision: updated.revision }]);
+
+  const archived = flowMutation(h, 'deleteFlowEntry', { id: flowEntry.id, expectedRevision: updated.revision });
+  assert.equal(archived.archived, true);
+  assert.equal(planner.getLastRow(), 3);
+  assert.equal(planner.cells[2][0], flowEntry.id);
+  assert.deepEqual(h.post({ action: 'readFlowMonth', month: '2027-01' }).data.entries, []);
+  assert.deepEqual(h.post({ action: 'readFlowPlans' }).data.map(({ month }) => month), ['2026-12']);
+  assert.equal(flowMutation(h, 'saveFlowEntry', { entry: flowEntry }).code, 'CONFLICT');
+});
+
+test('an unrelated Flow Planner tab and unexpected columns are protected on every operation', () => {
+  const h = harness();
+  authenticateFlowWrites(h);
+  const unrelated = h.original.insertSheet('Flow Planner');
+  unrelated.cells = [['id', 'Month', 'Notes'], ['user-row', '2026-12', 'Keep']];
+  const before = JSON.stringify(unrelated.cells);
+  for (const result of [
+    h.post({ action: 'readFlowMonth', month: '2026-12' }),
+    h.post({ action: 'readFlowPlans' }),
+    flowMutation(h, 'saveFlowOpening', { month: '2026-12', openingCents: 4 }),
+    flowMutation(h, 'saveFlowEntry', { entry: flowEntry }),
+    flowMutation(h, 'saveFlowEntry', { entry: flowEntry, expectedRevision: 'stale' }),
+    flowMutation(h, 'deleteFlowEntry', { id: flowEntry.id, expectedRevision: 'stale' }),
+  ]) {
+    assert.equal(result.success, false);
+    assert.match(result.error, /different layout/);
+  }
+  assert.equal(JSON.stringify(unrelated.cells), before);
+
+  unrelated.name = 'My own plan';
+  const saved = flowMutation(h, 'saveFlowEntry', { entry: flowEntry });
+  assert.equal(saved.success, true);
+  const planner = h.original.getSheetByName('Flow Planner');
+  planner.cells[0].push('Custom notes');
+  const customized = JSON.stringify(planner.cells);
+  assert.equal(flowMutation(h, 'deleteFlowEntry', { id: flowEntry.id, expectedRevision: saved.revision }).success, false);
+  assert.equal(JSON.stringify(planner.cells), customized);
+  assert.equal(JSON.stringify(unrelated.cells), before);
 });
