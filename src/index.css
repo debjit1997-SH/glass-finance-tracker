@@ -330,7 +330,9 @@
 .workspace-sync-label { color: var(--muted-strong); }
 .workspace-sync-error { color: var(--warning); }
 .workspace-sync-dot, .workspace-read-only-dot { width: 6px; height: 6px; flex: 0 0 6px; border-radius: 50%; background: var(--muted); }
-.workspace-sync-dot[data-synced="true"] { background: var(--accent); box-shadow: 0 0 10px var(--accent-border); }
+.workspace-sync { position: relative; }
+.workspace-sync:is([data-state="syncing"], [data-state="saving"]) .workspace-sync-dot { background: var(--warning); }
+.workspace-sync[data-state="synced"] .workspace-sync-dot { background: var(--accent); }
 
 .workspace-entry { position: relative; }
 .workspace-entry-trigger { display: flex; min-height: 36px; align-items: center; gap: 6px; border-radius: 10px; padding: 0 11px; font-size: 12px; white-space: nowrap; }
@@ -377,7 +379,9 @@
   .workspace-sidebar { display: none; }
   .workspace-mobile-brand { display: flex; align-items: center; gap: 6px; }
   .workspace-period { margin-inline: auto; }
-  .workspace-sync-label { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); }
+  .workspace-sync-label { position: absolute; top: 3px; right: 3px; z-index: 1; padding: 0; pointer-events: none; }
+  .workspace-sync-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .workspace-sync-dot { outline: 1px solid var(--surface-solid); }
   .workspace-sync-error span { display: none; }
   .workspace-sync-error { padding-inline: 4px; }
 }
@@ -419,4 +423,59 @@
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
+}
+
+@media screen and (prefers-reduced-motion: no-preference) {
+  .workspace-page { animation: workspace-page-in 180ms ease-out; }
+  .finance-dialog[open] { animation: workspace-dialog-in 160ms ease-out; }
+  .finance-dialog[open]::backdrop, .workspace-drawer[open]::backdrop { animation: workspace-veil-in 160ms ease-out; }
+  .workspace-drawer[open] { animation: workspace-drawer-in 190ms ease-out; }
+  .workspace-entry-actions, .workspace-sync-notice, .flow-planner-message[role="status"] { animation: workspace-page-in 140ms ease-out; }
+  .workspace-nav-link[aria-current="page"] svg { animation: workspace-select-in 180ms ease-out; }
+  .workspace-sync:is([data-state="syncing"], [data-state="saving"]) .workspace-icon-button svg { animation: workspace-sync-turn 650ms ease-out; }
+  .workspace-sync[data-state="synced"] .workspace-sync-dot::after {
+    content: "";
+    position: absolute;
+    inset: -2px;
+    border: 1px solid var(--accent);
+    border-radius: 50%;
+    opacity: 0;
+    animation: workspace-sync-confirm 400ms ease-out;
+  }
+  .workspace-sync-dot { position: relative; }
+  :is(.glass-btn-primary, .glass-btn-secondary, .workspace-icon-button, .workspace-nav-link, .workspace-current-month) {
+    transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease, transform 100ms ease-out;
+  }
+  :is(.glass-btn-primary, .glass-btn-secondary, .workspace-icon-button, .workspace-nav-link, .workspace-current-month):enabled:active {
+    transform: translateY(1px) scale(.985);
+  }
+
+  @keyframes workspace-page-in {
+    from { opacity: .78; transform: translateY(5px); }
+    to { opacity: 1; transform: none; }
+  }
+  @keyframes workspace-dialog-in {
+    from { opacity: .7; transform: scale(.98); }
+    to { opacity: 1; transform: none; }
+  }
+  @keyframes workspace-drawer-in {
+    from { opacity: .75; transform: translateX(7px); }
+    to { opacity: 1; transform: none; }
+  }
+  @keyframes workspace-veil-in {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+  @keyframes workspace-select-in {
+    from { opacity: .7; transform: scale(.88); }
+    to { opacity: 1; transform: none; }
+  }
+  @keyframes workspace-sync-turn {
+    from { transform: rotate(-180deg); }
+    to { transform: none; }
+  }
+  @keyframes workspace-sync-confirm {
+    from { opacity: .9; transform: scale(.6); }
+    to { opacity: 0; transform: scale(1.45); }
+  }
 }

@@ -219,7 +219,9 @@ function MainApp({ onSignOut }: { onSignOut: () => Promise<void> }) {
               </div>
             )}
             <React.Suspense fallback={<div className="glass-panel rounded-2xl p-8 text-sm" role="status">Loading page…</div>}>
-              {renderActivePage()}
+              <div key={activeTab} className="workspace-page">
+                {renderActivePage()}
+              </div>
             </React.Suspense>
           </main>
         </div>

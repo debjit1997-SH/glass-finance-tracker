@@ -152,42 +152,37 @@ export function purgeAllSampleDataFromLocalStorage(): void {
 
 // Existing caches are never purged automatically.
 
-/**
- * Local storage caching helper for offline resilience and instant rendering
- * Automatically excludes fabricated sample data.
- */
+const unpersistedCache = new Map<StoreName, string>();
+
+/** A failed localStorage write leaves the newer confirmed data in memory. */
 export function getCachedStore<T>(storeName: StoreName): T[] | null {
-  if (typeof localStorage === 'undefined') return null;
   try {
-    const raw = localStorage.getItem(`gas_cache_${storeName}`);
-    if (raw) {
-      const parsed: any[] = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        const cleaned = parsed;
-        if (cleaned.length !== parsed.length) {
-          localStorage.setItem(
-            `gas_cache_${storeName}`,
-            JSON.stringify(cleaned)
-          );
-        }
-        return cleaned as T[];
-      }
-    }
+    const raw = unpersistedCache.get(storeName) ??
+      (typeof localStorage === 'undefined' ? null : localStorage.getItem(`gas_cache_${storeName}`));
+    const parsed: unknown = raw ? JSON.parse(raw) : null;
+    return Array.isArray(parsed) ? parsed as T[] : null;
   } catch {
-    // ignore
+    return null;
   }
-  return null;
 }
 
 export function setCachedStore<T>(storeName: StoreName, items: T[]) {
-  if (typeof localStorage === 'undefined') return;
+  let raw: string;
   try {
-    // Never persist sample entries
-    const safeItems = Array.isArray(items) ? items : items;
-    localStorage.setItem(`gas_cache_${storeName}`, JSON.stringify(safeItems));
+    raw = JSON.stringify(items);
   } catch {
-    // ignore
+    return;
   }
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(`gas_cache_${storeName}`, raw);
+      unpersistedCache.delete(storeName);
+      return;
+    }
+  } catch {
+    // Writes can fail even when an older stored copy can still be read.
+  }
+  unpersistedCache.set(storeName, raw);
 }
 
 function formatDateString(val: any): string {
@@ -453,7 +448,7 @@ export function mapSheetRowToEntity<T>(storeName: StoreName, row: any): T {
         color: row.color || '#3b82f6',
         accountNumberLast4: row.accountNumberLast4 || '',
         isArchived: row.isArchived === true || row.isArchived === 'true',
-        createdAt: row.createdAt || new Date().toISOString(),
+        createdAt: row.createdAt || '',
       };
       return res as unknown as T;
     }
@@ -1029,14 +1024,24 @@ export async function getAllFromStore<T>(
 }
 
 // Merge after the request finishes so concurrent confirmations for other rows survive.
-function cacheSavedItem<T>(store: StoreName, id: string, item: T): T {
+function cacheSavedItem<T>(store: StoreName, id: string, item: T, priorRevision?: string): T {
   const records = getCachedStore<any>(store) || [];
-  const index = records.findIndex((record) => (record.id || record.key) === id);
+  const index = records.findIndex((record) => String(record.id || record.key) === id);
+  const currentRevision = itemRevision(records[index]);
+  storeRevision.set(store, (storeRevision.get(store) || 0) + 1);
+  // A read or a second save may already have confirmed a later version.
+  if (store !== 'settings' && currentRevision !== priorRevision && currentRevision !== itemRevision(item)) {
+    return item;
+  }
   if (index < 0) records.push(item);
   else records[index] = item;
-  storeRevision.set(store, (storeRevision.get(store) || 0) + 1);
   setCachedStore(store, records);
   return item;
+}
+
+function itemRevision(item: unknown): string | undefined {
+  const revision = (item as { _revision?: unknown } | null | undefined)?._revision;
+  return typeof revision === 'string' && revision ? revision : undefined;
 }
 
 export async function putItemInStore<T>(
@@ -1046,10 +1051,8 @@ export async function putItemInStore<T>(
 ): Promise<T> {
   const sheetName = SHEET_NAMES[storeName] || storeName;
   const anyItem = item as any;
-  const id = anyItem.id || anyItem.key;
-
   // Clean payload if budgetCategories to prevent cross-sheet formula pollution
-  let entityToSave = { ...anyItem };
+  let entityToSave = anyItem;
   if (storeName === 'budgetCategories') {
     entityToSave = {
       id: anyItem.id || `b-${Date.now()}`,
@@ -1058,59 +1061,56 @@ export async function putItemInStore<T>(
     } as any;
   }
 
-  const cached = getCachedStore<any>(storeName) || [];
-  if (storeName !== 'settings') {
-    // Read before writing; preserve columns unknown to this client.
-    const rows = await apiGet<any>(sheetName);
-    const existing = rows.find((r) => String(r.id || r.key) === String(id));
-    if (existing && createOnly) {
-      const confirmed = {
-        ...mapSheetRowToEntity<T>(storeName, existing),
-        _revision: existing._revision,
-      };
-      return cacheSavedItem(storeName, id, confirmed);
+  const id = String(entityToSave.id || entityToSave.key || '');
+  if (!id) throw new Error('A stable record ID is required.');
+  if (storeName === 'settings') return cacheSavedItem(storeName, id, entityToSave as T);
+
+  const previous = getCachedStore<any>(storeName)?.find((record) => String(record.id) === id);
+  const cachedRevision = itemRevision(previous);
+  const callerRevision = itemRevision(anyItem);
+  // Net-worth snapshots are recomputed rather than edited field by field.
+  const expectedRevision = createOnly ? undefined : callerRevision ??
+    (storeName === 'netWorthSnapshots' ? cachedRevision : undefined);
+  if (!createOnly && (
+    (Object.hasOwn(anyItem, '_revision') && !callerRevision) ||
+    (previous && !cachedRevision && !callerRevision) ||
+    (callerRevision && cachedRevision && callerRevision !== cachedRevision)
+  )) {
+    throw new Error('This record changed or has no verified revision. Refresh before saving.');
+  }
+
+  const sheetRow = serializeRow(mapEntityToSheetRow(storeName, entityToSave));
+  if (expectedRevision) {
+    // Mapping legacy blank cells can introduce UI defaults. A patch against
+    // the same confirmed revision avoids writing those defaults during an edit.
+    if (cachedRevision !== expectedRevision && (storeName === 'savingsGoals' || storeName === 'recurringBills')) {
+      throw new Error('Refresh this record to load its original fields before saving.');
     }
-    const previous = cached.find((i) => (i.id || i.key) === id);
-    const expectedRevision = anyItem._revision || previous?._revision;
-    if (
-      (existing && !expectedRevision) ||
-      (expectedRevision && existing?._revision !== expectedRevision)
-    )
-      throw new Error(
-        'This record changed or has no verified revision. Refresh before saving.'
-      );
-    const sheetRow = mapEntityToSheetRow(storeName, entityToSave);
-    if (
-      existing &&
-      (storeName === 'savingsGoals' || storeName === 'recurringBills')
-    ) {
-      // Legacy rows can have blank cells that get defaults in the UI. Editing
-      // a link or a month's status should only send fields the user changed.
-      const loaded = mapEntityToSheetRow(
-        storeName,
-        mapSheetRowToEntity(storeName, existing)
-      );
+    if (cachedRevision === expectedRevision) {
+      const loaded = serializeRow(mapEntityToSheetRow(storeName, previous));
       for (const key of Object.keys(sheetRow)) {
         if (key !== 'id' && sheetRow[key] === loaded[key]) delete sheetRow[key];
       }
     }
-    const res = await apiMutate(
-      sheetName,
-      existing ? 'update' : 'create',
-      sheetRow,
-      id,
-      { expectedRevision, createOnly }
-    );
-    if (res.row)
-      entityToSave = {
-        ...mapSheetRowToEntity<any>(storeName, res.row),
-        _revision: res.revision,
-      };
-    else entityToSave._revision = res.revision;
-    if (res.id && String(res.id) !== String(id))
-      entityToSave.id = String(res.id);
   }
-  return cacheSavedItem(storeName, id, entityToSave as T);
+
+  const result = await apiMutate(
+    sheetName,
+    expectedRevision ? 'update' : 'create',
+    sheetRow,
+    id,
+    { expectedRevision, createOnly }
+  );
+  const revision = itemRevision(result.row);
+  if (!revision || result.revision !== revision || result.id == null || result.row.id == null ||
+    String(result.id) !== id || String(result.row.id) !== id) {
+    throw new Error('Google Sheets returned an incomplete save confirmation. Refresh before retrying.');
+  }
+  const confirmed = {
+    ...mapSheetRowToEntity<T>(storeName, result.row),
+    _revision: revision,
+  };
+  return cacheSavedItem(storeName, id, confirmed, cachedRevision);
 }
 
 export async function putItemsInStore<T>(

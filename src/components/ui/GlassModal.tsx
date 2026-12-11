@@ -6,6 +6,7 @@ interface GlassModalProps {
   onClose: () => void;
   title: string;
   subtitle?: string;
+  dismissDisabled?: boolean;
   children: React.ReactNode;
   maxWidth?: 'sm' | 'md' | 'lg' | 'xl' | '2xl';
 }
@@ -15,6 +16,7 @@ export const GlassModal: React.FC<GlassModalProps> = ({
   onClose,
   title,
   subtitle,
+  dismissDisabled = false,
   children,
   maxWidth = 'md',
 }) => {
@@ -54,10 +56,10 @@ export const GlassModal: React.FC<GlassModalProps> = ({
       className={`finance-dialog glass-panel ${widthClass} m-auto overflow-hidden rounded-3xl p-0 text-[color:var(--ink)]`}
       onCancel={(event) => {
         event.preventDefault();
-        onClose();
+        if (!dismissDisabled) onClose();
       }}
       onClick={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (!dismissDisabled && event.target === event.currentTarget) onClose();
       }}
     >
       <div className="finance-dialog-content flex flex-col">
@@ -75,6 +77,7 @@ export const GlassModal: React.FC<GlassModalProps> = ({
           <button
             type="button"
             aria-label="Close dialog"
+            disabled={dismissDisabled}
             onClick={onClose}
             className="finance-dialog-close glass-btn-secondary grid size-9 shrink-0 place-items-center rounded-full"
           >

@@ -159,8 +159,9 @@ function spreadsheet_() {
   return ss;
 }
 function headers_(sheet) {
-  if (sheet.getLastColumn() === 0) return [];
-  const headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+  const columns = sheet.getLastColumn();
+  if (columns === 0) return [];
+  const headers = sheet.getRange(1, 1, 1, columns).getValues()[0];
   const nonempty = headers.filter((h) => h !== '');
   if (nonempty.some((h) => typeof h !== 'string' || h.trim() !== h))
     throw new Error('Header whitespace/type needs review: ' + sheet.getName());
@@ -362,27 +363,34 @@ function doGet() {
     error: 'Use the authenticated application API.',
   });
 }
-function rowObject_(ss, headers, values, formulas) {
+function rowFields_(getTimeZone, headers, values) {
   const obj = {};
   headers.forEach((h, c) => {
     let value = values[c];
     if (value instanceof Date)
       value = Utilities.formatDate(
         value,
-        ss.getSpreadsheetTimeZone(),
+        getTimeZone(),
         h === 'Month' || h === 'BillingMonth' || h === 'month'
           ? 'yyyy-MM'
           : 'yyyy-MM-dd'
       );
     obj[h] = value;
   });
-  obj._revision = hash_(
+  return obj;
+}
+function rowRevision_(headers, values, formulas) {
+  return hash_(
     headers.map((h, c) => [
       h,
-      formulas[c] ? { formula: formulas[c] } : values[c],
+      formulas && formulas[c] ? { formula: formulas[c] } : values[c],
     ])
   );
-  return obj;
+}
+function rowObject_(getTimeZone, headers, values, formulas) {
+  const row = rowFields_(getTimeZone, headers, values);
+  row._revision = rowRevision_(headers, values, formulas);
+  return row;
 }
 function literal_(value) {
   if (typeof value === 'string' && /^[=+\-@]/.test(value)) return "'" + value;
@@ -400,42 +408,50 @@ function doPost(e) {
       });
     const ss = spreadsheet_(),
       props = PropertiesService.getScriptProperties();
+    let timeZone;
+    const getTimeZone = () => {
+      if (!timeZone) timeZone = ss.getSpreadsheetTimeZone();
+      return timeZone;
+    };
     // Verification and write share one execution; unsupported older deployments fail closed.
     const verified = body.action === 'verifiedMutation';
     if (verified) {
       if (!['create', 'update', 'delete', 'adjustBalance', ...FLOW_WRITES].includes(body.operation))
         throw new Error('Unknown mutation operation.');
-      if (props.getProperty('AURA_SCHEMA_VERSION') !== '2' ||
-          props.getProperty('AURA_WRITES_ENABLED') !== 'true' ||
-          !props.getProperty('AURA_BACKUP_ID') ||
-          props.getProperty('AURA_BACKUP_SOURCE') !== ss.getId())
-        throw new Error('Verified backup and enabled writes are required.');
       body.action = body.operation;
     }
-    if (body.action === 'capabilities')
+    if (body.action === 'capabilities') {
+      const config = props.getProperties();
       return jsonResponse({
         success: true,
         version: AURA_VERSION,
         accountAdjustment: true,
         flowPlanner: true,
-        schemaReady: props.getProperty('AURA_SCHEMA_VERSION') === '2',
-        writesEnabled: props.getProperty('AURA_WRITES_ENABLED') === 'true',
-        backupCreated: Boolean(props.getProperty('AURA_BACKUP_ID')),
+        schemaReady: config.AURA_SCHEMA_VERSION === '2',
+        writesEnabled: config.AURA_WRITES_ENABLED === 'true',
+        backupCreated: Boolean(config.AURA_BACKUP_ID),
       });
+    }
+    if (FLOW_WRITES.includes(body.action) && !verified)
+      throw new Error('Verified backup and enabled writes are required.');
+    lock = LockService.getScriptLock();
+    lock.waitLock(15000);
+    if (verified || ['create', 'update', 'delete', 'adjustBalance'].includes(body.action)) {
+      // Check the current configuration after acquiring the same lock as the save.
+      const config = props.getProperties();
+      if (config.AURA_SCHEMA_VERSION !== '2' || config.AURA_WRITES_ENABLED !== 'true' ||
+          config.AURA_BACKUP_SOURCE !== ss.getId() || (verified && !config.AURA_BACKUP_ID))
+        throw new Error(verified ? 'Verified backup and enabled writes are required.' :
+          'Writes are disabled. Complete backup and schema verification first.');
+    }
     if (FLOW_READS.includes(body.action) || FLOW_WRITES.includes(body.action)) {
-      if (FLOW_WRITES.includes(body.action) && !verified)
-        throw new Error('Verified backup and enabled writes are required.');
-      lock = LockService.getScriptLock();
-      lock.waitLock(15000);
-      return jsonResponse(flowPlanner_(ss, body));
+      return jsonResponse(flowPlanner_(ss, body, getTimeZone));
     }
     if (body.action === 'readMany') {
       if (!Array.isArray(body.sheets) || !body.sheets.length ||
           body.sheets.length > Object.keys(SCHEMA).length ||
           body.sheets.some(name => !Object.prototype.hasOwnProperty.call(SCHEMA, name)))
         throw new Error('Invalid table list.');
-      lock = LockService.getScriptLock();
-      lock.waitLock(15000);
       const data = {};
       for (const name of [...new Set(body.sheets)]) {
         const sheet = ss.getSheetByName(name);
@@ -445,44 +461,31 @@ function doPost(e) {
         const headers = values[0];
         if (!headers.includes('id')) throw new Error('Missing id column: ' + name);
         data[name] = values.slice(1)
-          .map((v, i) => rowObject_(ss, headers, v, formulas[i + 1]))
+          .map((v, i) => rowObject_(getTimeZone, headers, v, formulas[i + 1]))
           .filter(r => r.id !== '' && !r[DELETED]);
       }
       return jsonResponse({ success: true, data });
     }
     if (['previewAdjustment', 'adjustBalance'].includes(body.action)) {
-      lock = LockService.getScriptLock();
-      lock.waitLock(15000);
-      return jsonResponse(accountAdjustment_(ss, body));
+      return jsonResponse(accountAdjustment_(ss, body, getTimeZone));
     }
     if (!Object.prototype.hasOwnProperty.call(SCHEMA, body.sheet))
       throw new Error('Unknown table.');
-    lock = LockService.getScriptLock();
-    lock.waitLock(15000);
     const sheet = ss.getSheetByName(body.sheet);
     if (!sheet) throw new Error('Sheet not found: ' + body.sheet);
     const headers = headers_(sheet),
       idCol = headers.indexOf('id'),
       deletedCol = headers.indexOf(DELETED);
     if (idCol < 0) throw new Error('Missing id column.');
-    const range = sheet.getDataRange(),
-      values = range.getValues(),
-      formulas = range.getFormulas();
-    if (body.action === 'read')
+    if (body.action === 'read') {
+      const range = sheet.getDataRange(), values = range.getValues(), formulas = range.getFormulas();
       return jsonResponse(
         values
           .slice(1)
-          .map((v, i) => rowObject_(ss, headers, v, formulas[i + 1]))
+          .map((v, i) => rowObject_(getTimeZone, headers, v, formulas[i + 1]))
           .filter((r) => r.id !== '' && !r[DELETED])
       );
-    if (
-      props.getProperty('AURA_WRITES_ENABLED') !== 'true' ||
-      props.getProperty('AURA_SCHEMA_VERSION') !== '2' ||
-      props.getProperty('AURA_BACKUP_SOURCE') !== ss.getId()
-    )
-      throw new Error(
-        'Writes are disabled. Complete backup and schema verification first.'
-      );
+    }
     if (required_(body.sheet).some((h) => headers.indexOf(h) < 0))
       throw new Error('Schema needs upgrade.');
     if (!['create', 'update', 'delete'].includes(body.action))
@@ -490,12 +493,6 @@ function doPost(e) {
     const id = String(body.id || (body.row && body.row.id) || '');
     if (!id || id.length > 180 || /[\r\n]/.test(id))
       throw new Error('A stable record ID is required.');
-    const matches = [];
-    for (let r = 1; r < values.length; r++)
-      if (String(values[r][idCol]) === id) matches.push(r);
-    if (matches.length > 1)
-      throw new Error('Duplicate record IDs need manual review.');
-    const index = matches.length ? matches[0] : -1;
     const row = body.row || {};
     if (row.id !== undefined && String(row.id) !== id)
       throw new Error('Changing a record ID is not permitted.');
@@ -503,14 +500,30 @@ function doPost(e) {
       if (SCHEMA[body.sheet].indexOf(key) < 0)
         throw new Error('Unsupported field: ' + key);
     });
-    if (index >= 0 && body.action === 'create') {
-      if (values[index][deletedCol])
+    // Read raw IDs (including tombstones, numeric IDs and formula results). Checking
+    // every ID still detects duplicates without bringing all other cells into V8.
+    const lastRow = sheet.getLastRow();
+    const ids = lastRow > 1 ? sheet.getRange(2, idCol + 1, lastRow - 1, 1).getValues() : [];
+    let rowNumber = 0;
+    for (let i = 0; i < ids.length; i++) {
+      if (String(ids[i][0]) !== id) continue;
+      if (rowNumber) throw new Error('Duplicate record IDs need manual review.');
+      rowNumber = i + 2;
+    }
+    if (!rowNumber && body.action !== 'create')
+      throw new Error('Row not found. Refresh before retrying.');
+    const targetRow = rowNumber || Math.max(2, lastRow + 1);
+    const targetRange = sheet.getRange(targetRow, 1, 1, headers.length);
+    const values = rowNumber ? targetRange.getValues()[0] : headers.map(() => '');
+    const formulas = rowNumber ? targetRange.getFormulas()[0] : [];
+    const current = rowNumber ? rowObject_(getTimeZone, headers, values, formulas) : null;
+    if (current && body.action === 'create') {
+      if (current[DELETED])
         throw new Error('This ID belongs to an archived record.');
-      const old = rowObject_(ss, headers, values[index], formulas[index]);
       if (
         !body.createOnly &&
         Object.keys(row).some(
-          (k) => String(old[k] ?? '') !== String(row[k] ?? '')
+          (k) => String(current[k] ?? '') !== String(row[k] ?? '')
         )
       )
         throw new Error(
@@ -520,14 +533,11 @@ function doPost(e) {
         success: true,
         id: id,
         duplicate: true,
-        row: old,
-        revision: old._revision,
+        row: current,
+        revision: current._revision,
       });
     }
-    if (index < 0 && body.action !== 'create')
-      throw new Error('Row not found. Refresh before retrying.');
-    if (index >= 0) {
-      const current = rowObject_(ss, headers, values[index], formulas[index]);
+    if (current) {
       if (body.action === 'delete' && current[DELETED])
         return jsonResponse({
           success: true,
@@ -544,11 +554,11 @@ function doPost(e) {
             'This record changed after you loaded it. Refresh before editing again.',
         });
     }
-    const target = index < 0 ? headers.map(() => '') : values[index].slice();
-    const oldFormulas =
-      index < 0 ? headers.map(() => '') : formulas[index].slice();
-    if (body.action === 'delete') target[deletedCol] = new Date().toISOString();
-    else {
+    const changes = new Map();
+    if (body.action === 'delete') {
+      if (formulas[deletedCol]) throw new Error('Formula cell cannot be edited: ' + DELETED);
+      changes.set(deletedCol, new Date().toISOString());
+    } else {
       Object.keys(row).forEach((key) => {
         const c = headers.indexOf(key),
           value = row[key];
@@ -557,33 +567,34 @@ function doPost(e) {
         if (typeof value === 'number' && !Number.isFinite(value))
           throw new Error('Invalid numeric value.');
         // Check everything before any write. Formula cells are never edited by this API.
-        if (oldFormulas[c]) {
-          const current = rowObject_(ss, headers, values[index], oldFormulas)[
-            key
-          ];
-          if (String(current) !== String(value))
+        if (formulas[c]) {
+          if (String(current[key]) !== String(value))
             throw new Error('Formula cell cannot be edited: ' + key);
         } else if (
-          index < 0 ||
-          String(
-            rowObject_(ss, headers, values[index], oldFormulas)[key] ?? ''
-          ) !== String(value ?? '')
+          !current || String(current[key] ?? '') !== String(value ?? '')
         )
-          target[c] = value;
+          changes.set(c, literal_(value));
       });
-      target[idCol] = id;
+      if (!current) changes.set(idCol, literal_(id));
     }
-    const output = target.map((v, c) => oldFormulas[c] || literal_(v));
-    const rowNumber =
-      index < 0 ? Math.max(2, sheet.getLastRow() + 1) : index + 1;
-    sheet.getRange(rowNumber, 1, 1, headers.length).setValues([output]);
+    if (!changes.size) {
+      return jsonResponse({ success: true, id, revision: current._revision, row: current, archived: false });
+    }
+    // One contiguous write preserves atomicity. Leave cells outside the edit
+    // untouched, and preserve formulas and exact literal text within its span.
+    const first = Math.min(...changes.keys()), last = Math.max(...changes.keys());
+    const output = values.slice(first, last + 1).map((value, i) => {
+      const c = first + i;
+      if (changes.has(c)) return changes.get(c);
+      return formulas[c] || (typeof value === 'string' && value ? "'" + value : value);
+    });
+    sheet.getRange(targetRow, first + 1, 1, output.length).setValues([output]);
     SpreadsheetApp.flush();
-    const savedRange = sheet.getRange(rowNumber, 1, 1, headers.length);
     const saved = rowObject_(
-      ss,
+      getTimeZone,
       headers,
-      savedRange.getValues()[0],
-      savedRange.getFormulas()[0]
+      targetRange.getValues()[0],
+      targetRange.getFormulas()[0]
     );
     return jsonResponse({
       success: true,
@@ -677,7 +688,7 @@ function flowEntryFromRow_(row) {
   };
 }
 
-function flowRows_(ss, sheet) {
+function flowRows_(getTimeZone, sheet) {
   if (!sheet) return [];
   const range = sheet.getDataRange();
   const values = range.getValues(), formulas = range.getFormulas();
@@ -690,7 +701,7 @@ function flowRows_(ss, sheet) {
   for (let i = 1; i < values.length; i++) {
     if (formulas[i].some(Boolean)) throw new Error('Flow Planner contains a formula. Review the worksheet before saving.');
     if (values[i].every((value) => value === '')) continue;
-    const row = rowObject_(ss, FLOW_HEADERS, values[i], formulas[i]);
+    const row = rowFields_(getTimeZone, FLOW_HEADERS, values[i]);
     const type = row[FLOW_RECORD_TYPE];
     if (type !== 'opening' && type !== 'entry') throw new Error('Flow Planner contains an unrecognized record.');
     const canonical = type === 'opening'
@@ -699,17 +710,26 @@ function flowRows_(ss, sheet) {
     if (FLOW_HEADERS.some((header) => header !== DELETED && (canonical[header] ?? '') !== row[header]) || ids.has(row.id))
       throw new Error('Flow Planner contains an invalid or duplicate record. Review the worksheet before saving.');
     ids.add(row.id);
-    records.push({ row, sheetRow: i + 1 });
+    records.push({ row, values: values[i], sheetRow: i + 1 });
   }
   return records;
+}
+
+// The planner rejects all formulas above. Only rows returned to (or compared
+// with) the client need a revision. Hash the original cells, as on a normal read.
+function flowRevision_(record) {
+  if (!record.row._revision) record.row._revision = rowRevision_(FLOW_HEADERS, record.values);
+  return record.row._revision;
 }
 
 function flowPlans_(records, month) {
   const plans = new Map();
   const emptyPlan = (key) => ({ month: key, openingCents: 0, entries: [] });
   if (month) plans.set(month, emptyPlan(month));
-  for (const { row } of records) {
+  for (const record of records) {
+    const row = record.row;
     if (row[DELETED] || (month && row.Month !== month)) continue;
+    flowRevision_(record);
     if (!plans.has(row.Month)) plans.set(row.Month, emptyPlan(row.Month));
     const plan = plans.get(row.Month);
     if (row[FLOW_RECORD_TYPE] === 'opening') {
@@ -738,7 +758,7 @@ function flowValues_(row) {
   });
 }
 
-function flowPlanner_(ss, body) {
+function flowPlanner_(ss, body, getTimeZone) {
   const action = body.action;
   const month = action === 'readFlowMonth' ? flowMonth_(body.month) : undefined;
   const deleting = action === 'deleteFlowEntry';
@@ -752,19 +772,20 @@ function flowPlanner_(ss, body) {
     return flowConflict_();
 
   let sheet = ss.getSheetByName(FLOW_SHEET);
-  const records = flowRows_(ss, sheet);
+  const records = flowRows_(getTimeZone, sheet);
   if (!saving && !deleting) return { success: true, data: flowPlans_(records, month) };
 
   const existing = records.find(({ row }) => row.id === id);
   const current = existing?.row;
+  if (existing) flowRevision_(existing);
   if (current?.[DELETED]) {
-    if (deleting) return { success: true, id, revision: current._revision, archived: true };
+    if (deleting) return { success: true, id, revision: current._revision, archived: true, data: flowPlans_(records, current.Month) };
     return flowConflict_();
   }
   if (revision && current?._revision !== revision) return flowConflict_();
   if (current && !revision) {
     if (Object.keys(draft).every((column) => draft[column] === current[column]))
-      return { success: true, id, revision: current._revision, duplicate: true };
+      return { success: true, id, revision: current._revision, duplicate: true, data: flowPlans_(records, current.Month) };
     return flowConflict_();
   }
 
@@ -786,10 +807,14 @@ function flowPlanner_(ss, body) {
     SpreadsheetApp.flush();
     const range = sheet.getRange(rowNumber, 1, 1, FLOW_HEADERS.length);
     const formulas = range.getFormulas()[0];
-    const saved = rowObject_(ss, FLOW_HEADERS, range.getValues()[0], formulas);
+    const saved = rowObject_(getTimeZone, FLOW_HEADERS, range.getValues()[0], formulas);
     if (formulas.some(Boolean) || FLOW_HEADERS.some((column) => (target[column] ?? '') !== saved[column]))
       throw new Error('Saved values did not match.');
-    return { success: true, id, revision: saved._revision, archived: deleting };
+    // The snapshot is still locked. Replace only the verified row and return
+    // every current entry for its month without a second client request.
+    if (existing) existing.row = saved;
+    else records.push({ row: saved });
+    return { success: true, id, revision: saved._revision, archived: deleting, data: flowPlans_(records, saved.Month) };
   } catch (_) {
     return {
       success: false,
@@ -800,7 +825,7 @@ function flowPlanner_(ss, body) {
 }
 
 // Reconcile a liquid account by adding ONE balancing transaction. Never edits history.
-function adjustmentLedger_(ss, accountId) {
+function adjustmentLedger_(ss, accountId, getTimeZone) {
   const tables = {};
   [
     'Accounts',
@@ -821,7 +846,7 @@ function adjustmentLedger_(ss, accountId) {
       formulas = range.getFormulas();
     tables[name] = values
       .slice(1)
-      .map((v, i) => rowObject_(ss, headers, v, formulas[i + 1]))
+      .map((v, i) => rowObject_(getTimeZone, headers, v, formulas[i + 1]))
       .filter((r) => r.id !== '' && !r[DELETED]);
     const ids = tables[name].map((r) => String(r.id));
     if (new Set(ids).size !== ids.length)
@@ -895,7 +920,7 @@ function adjustmentLedger_(ss, accountId) {
     ),
   };
 }
-function accountAdjustment_(ss, body) {
+function accountAdjustment_(ss, body, getTimeZone) {
   const accountId = String(body.accountId || '');
   // Require exact paise from the client: prevents NaN, blank or float rounding surprises.
   const target = body.targetCents;
@@ -905,13 +930,13 @@ function accountAdjustment_(ss, body) {
     Math.abs(target) > 100000000000000
   )
     throw new Error('Enter a valid balance with at most two decimal places.');
-  const ledger = adjustmentLedger_(ss, accountId);
+  const ledger = adjustmentLedger_(ss, accountId, getTimeZone);
   const delta = target - ledger.cents;
   if (!Number.isSafeInteger(delta))
     throw new Error("Adjustment exceeds the supported amount.");
   const today = Utilities.formatDate(
     new Date(),
-    ss.getSpreadsheetTimeZone(),
+    getTimeZone(),
     'yyyy-MM-dd'
   );
   const preview = {
@@ -926,15 +951,6 @@ function accountAdjustment_(ss, body) {
     revision: ledger.revision,
   };
   if (body.action === 'previewAdjustment') return preview;
-  const props = PropertiesService.getScriptProperties();
-  if (
-    props.getProperty('AURA_WRITES_ENABLED') !== 'true' ||
-    props.getProperty('AURA_SCHEMA_VERSION') !== '2' ||
-    props.getProperty('AURA_BACKUP_SOURCE') !== ss.getId()
-  )
-    throw new Error(
-      'Writes are disabled. Verify the backup and enable writes first.'
-    );
   const id = String(body.id || '');
   if (
     !/^adj_[0-9a-f-]{36}_-?\d+$/.test(id) ||
@@ -1002,7 +1018,7 @@ function accountAdjustment_(ss, body) {
   SpreadsheetApp.flush();
   const savedRange = sheet.getRange(rowNumber, 1, 1, headers.length);
   const saved = rowObject_(
-    ss,
+    getTimeZone,
     headers,
     savedRange.getValues()[0],
     savedRange.getFormulas()[0]
