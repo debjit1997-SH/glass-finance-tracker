@@ -9,6 +9,8 @@ function harness() {
     books = new Map();
   let copies = 0,
     locked = false;
+  const metrics = { valueCells: 0, formulaCells: 0, digests: 0, writes: 0 };
+  const serviceCalls = { timeZone: 0, propertyKeys: [], propertySnapshotsWhileLocked: [] };
   const clone = (v) =>
     v instanceof Date
       ? new Date(v)
@@ -47,6 +49,7 @@ function harness() {
       const self = this;
       return {
         getValues() {
+          metrics.valueCells += n * m;
           return Array.from({ length: n }, (_, i) =>
             Array.from({ length: m }, (_, j) => {
               const v = self.cells[r - 1 + i]?.[c - 1 + j] ?? '';
@@ -55,6 +58,7 @@ function harness() {
           );
         },
         getFormulas() {
+          metrics.formulaCells += n * m;
           return Array.from({ length: n }, (_, i) =>
             Array.from(
               { length: m },
@@ -63,6 +67,7 @@ function harness() {
           );
         },
         setValues(rows) {
+          metrics.writes++;
           for (let i = 0; i < n; i++) {
             self.cells[r - 1 + i] ??= [];
             for (let j = 0; j < m; j++) {
@@ -95,7 +100,8 @@ function harness() {
       return 'https://example.test/' + this.id;
     }
     getSpreadsheetTimeZone() {
-      return 'Asia/Kolkata';
+      serviceCalls.timeZone++;
+      return this.timeZone || 'Asia/Kolkata';
     }
     getSheets() {
       return this.sheets;
@@ -152,7 +158,14 @@ function harness() {
     },
     PropertiesService: {
       getScriptProperties: () => ({
-        getProperty: (k) => props.get(k) || null,
+        getProperty: (k) => {
+          serviceCalls.propertyKeys.push(k);
+          return props.get(k) || null;
+        },
+        getProperties: () => {
+          serviceCalls.propertySnapshotsWhileLocked.push(locked);
+          return Object.fromEntries(props);
+        },
         setProperty: (k, v) => props.set(k, v),
       }),
     },
@@ -169,7 +182,10 @@ function harness() {
     },
     Utilities: {
       DigestAlgorithm: { SHA_256: 'sha256' },
-      computeDigest: (_, s) => [...createHash('sha256').update(s).digest()],
+      computeDigest: (_, s) => {
+        metrics.digests++;
+        return [...createHash('sha256').update(s).digest()];
+      },
       formatDate: (date, zone, format) => {
         const parts = new Intl.DateTimeFormat('en-CA', {
           timeZone: zone,
@@ -196,6 +212,14 @@ function harness() {
     original,
     props,
     books,
+    metrics,
+    serviceCalls,
+    resetMetrics() {
+      for (const key of Object.keys(metrics)) metrics[key] = 0;
+      serviceCalls.timeZone = 0;
+      serviceCalls.propertyKeys.length = 0;
+      serviceCalls.propertySnapshotsWhileLocked.length = 0;
+    },
     get copies() {
       return copies;
     },
@@ -263,6 +287,25 @@ test('authentication and write gate block unapproved mutations', () => {
     false
   );
 });
+test('each locked backup and write guard must pass before a verified save can touch a sheet', () => {
+  const h = harness();
+  h.context.backupAndUpgrade();
+  h.context.enableWritesAfterReview();
+  for (const [key, invalid] of [
+    ['AURA_SCHEMA_VERSION', '1'], ['AURA_WRITES_ENABLED', 'false'],
+    ['AURA_BACKUP_ID', ''], ['AURA_BACKUP_SOURCE', 'different-book'],
+  ]) {
+    const valid = h.props.get(key);
+    h.props.set(key, invalid);
+    h.resetMetrics();
+    const result = h.post({ action: 'verifiedMutation', operation: 'create', sheet: 'Accounts', id: 'guard-test' });
+    assert.equal(result.success, false);
+    assert.match(result.error, /Verified backup and enabled writes/);
+    assert.deepEqual(h.serviceCalls.propertySnapshotsWhileLocked, [true]);
+    assert.deepEqual(h.metrics, { valueCells: 0, formulaCells: 0, digests: 0, writes: 0 });
+    h.props.set(key, valid);
+  }
+});
 test('stable create ID is preserved, retry is idempotent and different payload conflicts', () => {
   const h = harness();
   h.context.backupAndUpgrade();
@@ -329,6 +372,86 @@ test('formula-backed editable cell is never overwritten', () => {
     h.original.getSheetByName('Accounts').cells[1][3].formula,
     '=21*2'
   );
+});
+test('an unchanged save does not rewrite a row; editing preserves custom literal and formula cells', () => {
+  const h = harness();
+  h.context.backupAndUpgrade();
+  h.context.enableWritesAfterReview();
+  const sheet = h.original.getSheetByName('Accounts');
+  sheet.cells[0].splice(2, 0, 'Custom text');
+  sheet.cells[1].splice(2, 0, "'0012");
+  const original = h.post({ action: 'read', sheet: 'Accounts' })[0];
+  const req = { action: 'verifiedMutation', operation: 'update', sheet: 'Accounts', id: 'old-id', expectedRevision: original._revision };
+  h.resetMetrics();
+  const same = h.post({ ...req, row: { Name: original.Name, OpeningBalance: 5000 } });
+  assert.equal(same.revision, original._revision);
+  assert.equal(h.metrics.writes, 0);
+  assert.equal(h.metrics.digests, 1);
+  const result = h.post({ ...req, row: { Name: 'Updated', color: 'green' } });
+  assert.equal(result.success, true);
+  assert.equal(result.row['Custom text'], "'0012");
+  assert.deepEqual(sheet.cells[1][6], { formula: '=1+41', value: 42 });
+});
+test('a populated ordinary table reads IDs and two target-row revisions per update', () => {
+  const h = harness();
+  h.context.backupAndUpgrade();
+  h.context.enableWritesAfterReview();
+  const sheet = h.original.getSheetByName('Accounts');
+  const original = h.post({ action: 'read', sheet: 'Accounts' })[0];
+  for (let i = 1; i < 1000; i++) sheet.cells.push([`account-${i}`, 'Other account', 'bank', 50]);
+  const columns = sheet.cells[0].length;
+  const update = {
+    action: 'verifiedMutation', operation: 'update', sheet: 'Accounts', id: 'old-id',
+    expectedRevision: original._revision,
+    row: { id: 'old-id', Name: 'Changed', Type: 'bank', OpeningBalance: 900, Notes: 'New notes' },
+  };
+  h.resetMetrics();
+  const saved = h.post(update);
+  assert.equal(saved.success, true);
+  assert.deepEqual(h.serviceCalls.propertyKeys, ['AURA_API_SECRET', 'SPREADSHEET_ID']);
+  assert.deepEqual(h.serviceCalls.propertySnapshotsWhileLocked, [true]);
+  assert.equal(h.serviceCalls.timeZone, 0);
+  assert.deepEqual(h.metrics, {
+    valueCells: 1000 + 3 * columns, // ID column, header, target before and after write
+    formulaCells: 2 * columns,
+    digests: 2,
+    writes: 1,
+  });
+  assert.equal(saved.row['Custom formula'], 42);
+  assert.equal(saved.row.Name, 'Changed');
+  h.resetMetrics();
+  assert.equal(h.post(update).code, 'CONFLICT');
+  assert.equal(h.metrics.digests, 1);
+  assert.equal(h.metrics.writes, 0);
+
+  // A formula-derived numeric ID in an archived row still collides with a text ID.
+  sheet.cells[500][0] = '7';
+  sheet.cells[999][0] = { formula: '=7', value: 7 };
+  sheet.cells[999][sheet.cells[0].indexOf('_DeletedAt')] = 'archived';
+  h.resetMetrics();
+  assert.match(h.post({ ...update, id: '7', row: { Name: 'No write' } }).error, /Duplicate record IDs/);
+  assert.deepEqual(h.metrics, { valueCells: 1000 + columns, formulaCells: 0, digests: 0, writes: 0 });
+});
+test('batch reads resolve date cells in the current spreadsheet timezone once per request', () => {
+  const h = harness();
+  h.context.backupAndUpgrade();
+  const date = new Date('2026-12-31T20:00:00.000Z');
+  const sheets = ['Income Tracker', 'Budget vs Actual'];
+  h.original.getSheetByName(sheets[0]).cells.push(...Array.from({ length: 50 }, (_, i) => ['income-' + i, date]));
+  h.original.getSheetByName(sheets[1]).cells.push(['budget', 'Food', 200, date]);
+  const read = () => h.post({ action: 'readMany', sheets }).data;
+  h.resetMetrics();
+  const india = read();
+  assert.equal(india[sheets[0]][0].Date, '2027-01-01');
+  assert.equal(india[sheets[1]][0].Month, '2027-01');
+  assert.equal(h.serviceCalls.timeZone, 1);
+  h.original.timeZone = 'UTC';
+  const utc = read();
+  assert.equal(utc[sheets[0]][0].Date, '2026-12-31');
+  assert.equal(utc[sheets[1]][0].Month, '2026-12');
+  assert.equal(utc[sheets[0]][0]._revision, india[sheets[0]][0]._revision);
+  assert.equal(utc[sheets[1]][0]._revision, india[sheets[1]][0]._revision);
+  assert.equal(h.serviceCalls.timeZone, 2);
 });
 test('delete archives instead of physically deleting; prior record and ID remain', () => {
   const h = harness();
@@ -711,4 +834,42 @@ test('an unrelated Flow Planner tab and unexpected columns are protected on ever
   assert.equal(flowMutation(h, 'deleteFlowEntry', { id: flowEntry.id, expectedRevision: saved.revision }).success, false);
   assert.equal(JSON.stringify(planner.cells), customized);
   assert.equal(JSON.stringify(unrelated.cells), before);
+});
+
+test('planner mutations return the verified complete month and skip revisions for unrelated months', () => {
+  const h = harness();
+  authenticateFlowWrites(h);
+  const opening = flowMutation(h, 'saveFlowOpening', { month: '2026-12', openingCents: 1_000 });
+  const saved = flowMutation(h, 'saveFlowEntry', { entry: flowEntry });
+  const neighbor = { ...flowEntry, id: 'neighbor', description: 'Other entry', actualCents: null };
+  const second = flowMutation(h, 'saveFlowEntry', { entry: neighbor });
+  const sheet = h.original.getSheetByName('Flow Planner');
+  for (let i = 0; i < 1000; i++) {
+    sheet.cells.push([`past-${i}`, 'entry', '2026-11', '2026-11-05', 'Earlier', 'income', '', 1200, '', '']);
+  }
+  // Simulate a separate edit to a different entry since the client loaded this month.
+  sheet.cells[3][4] = 'Updated elsewhere';
+  const update = { ...flowEntry, actualCents: 200 };
+  h.resetMetrics();
+  const result = flowMutation(h, 'saveFlowEntry', { entry: update, expectedRevision: saved.revision });
+  assert.equal(result.success, true);
+  assert.equal(h.metrics.digests, 4, 'only pre-write target, saved target, opening and other monthly entry were hashed');
+  assert.equal(h.metrics.writes, 1);
+  assert.deepEqual(result.data, h.post({ action: 'readFlowMonth', month: '2026-12' }).data);
+  assert.equal(result.data.openingRevision, opening.revision);
+  assert.equal(result.data.entries[0].revision, result.revision);
+  assert.equal(result.data.entries[1].description, 'Updated elsewhere');
+  assert.notEqual(result.data.entries[1].revision, second.revision);
+  assert.deepEqual(flowMutation(h, 'saveFlowEntry', { entry: update }).data, result.data);
+
+  const deleted = flowMutation(h, 'deleteFlowEntry', { id: update.id, expectedRevision: result.revision });
+  assert.deepEqual(deleted.data.entries.map(entry => entry.id), ['neighbor']);
+  assert.deepEqual(deleted.data, h.post({ action: 'readFlowMonth', month: '2026-12' }).data);
+  assert.deepEqual(flowMutation(h, 'deleteFlowEntry', { id: update.id, expectedRevision: result.revision }).data, deleted.data);
+
+  sheet.cells.at(-1)[7] = { formula: '=1200', value: 1200 };
+  h.resetMetrics();
+  const blocked = flowMutation(h, 'saveFlowOpening', { month: '2026-12', openingCents: 30, expectedRevision: opening.revision });
+  assert.match(blocked.error, /contains a formula/);
+  assert.equal(h.metrics.writes, 0);
 });

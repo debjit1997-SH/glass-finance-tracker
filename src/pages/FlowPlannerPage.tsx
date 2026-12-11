@@ -95,7 +95,7 @@ function includesChange(plan: FlowMonth, change: Change): boolean {
   );
 }
 
-function commitChange(month: string, change: Change): Promise<void> {
+function commitChange(month: string, change: Change): Promise<FlowMonth | null> {
   switch (change.type) {
     case 'opening':
       return saveFlowOpening(month, change.cents, change.revision);
@@ -181,14 +181,20 @@ function FlowPlannerMonth({ month }: { month: string }) {
 
   const saveChange = async (change: Change, afterSave: () => void) => {
     if (saveInProgress.current || loadStatus !== 'ready') return;
+    const request = ++generation.current;
     saveInProgress.current = true;
     setSaving(true);
     setWriteError('');
     setNotice('');
 
     try {
-      await commitChange(month, change);
+      const savedPlan = await commitChange(month, change);
       if (!mounted.current) return;
+      if (savedPlan && request === generation.current) {
+        setPlan(savedPlan);
+        afterSave();
+        return;
+      }
       const latest = await reloadPlan();
       if (!mounted.current) return;
       afterSave();

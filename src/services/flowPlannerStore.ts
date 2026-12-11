@@ -26,9 +26,12 @@ type PlannerResponse = {
   data?: unknown;
   id?: string;
   revision?: string;
+  archived?: boolean;
   code?: string;
   error?: string;
 };
+
+const pendingMonthWrites = new Map<string, Set<Promise<PlannerResponse>>>();
 
 export class FlowPlannerError extends Error {
   constructor(
@@ -88,7 +91,11 @@ async function requestFlowPlan(
       'UPDATE_REQUIRED',
     );
   }
-  if (writing && (response.status === 502 || result?.code === 'UNCERTAIN'))
+  if (writing && (
+    response.status === 502 ||
+    (response.status === 409 && !result?.code) ||
+    result?.code === 'UNCERTAIN'
+  ))
     throw unconfirmedSave();
   if (!response.ok || result?.success !== true) {
     throw new FlowPlannerError(
@@ -158,6 +165,9 @@ function invalidPlan() {
 }
 
 export async function readFlowMonth(month: string): Promise<FlowMonth> {
+  // Reopening a month during a save should read the settled version.
+  const pending = pendingMonthWrites.get(month);
+  if (pending) await Promise.allSettled(pending);
   const { data } = await requestFlowPlan({ action: 'readFlowMonth', month });
   if (!isMonthPlan(data) || data.month !== month) throw invalidPlan();
   return data;
@@ -178,16 +188,40 @@ export async function readAllFlowPlans(): Promise<FlowMonth[]> {
 async function savePlanRecord(
   request: WriteRequest,
   id: string,
-): Promise<void> {
-  const result = await requestFlowPlan(request, true);
-  if (result.id !== id || !isRevision(result.revision)) throw unconfirmedSave();
+  month: string,
+): Promise<FlowMonth | null> {
+  const pending = requestFlowPlan(request, true);
+  const writes = pendingMonthWrites.get(month) ?? new Set<Promise<PlannerResponse>>();
+  writes.add(pending);
+  pendingMonthWrites.set(month, writes);
+  try {
+    const result = await pending;
+    if (result.id !== id || !isRevision(result.revision)) throw unconfirmedSave();
+
+    const { data } = result;
+    // Older deployments confirm the record without returning a month snapshot.
+    if (!isMonthPlan(data) || data.month !== month) return null;
+    if (request.action === 'saveFlowOpening') {
+      return data.openingRevision === result.revision && data.openingCents === request.openingCents
+        ? data
+        : null;
+    }
+    const entry = data.entries.find((item) => item.id === id);
+    if (request.action === 'deleteFlowEntry') {
+      return result.archived === true && !entry ? data : null;
+    }
+    return entry?.revision === result.revision ? data : null;
+  } finally {
+    writes.delete(pending);
+    if (writes.size === 0) pendingMonthWrites.delete(month);
+  }
 }
 
 export function saveFlowOpening(
   month: string,
   openingCents: number,
   revision?: string,
-): Promise<void> {
+): Promise<FlowMonth | null> {
   return savePlanRecord(
     {
       action: 'saveFlowOpening',
@@ -196,6 +230,7 @@ export function saveFlowOpening(
       expectedRevision: revision,
     },
     `opening-${month}`,
+    month,
   );
 }
 
@@ -207,25 +242,28 @@ export function saveFlowEntry({
   kind,
   plannedCents,
   actualCents,
-}: FlowEntry): Promise<void> {
+}: FlowEntry): Promise<FlowMonth | null> {
   const entry = { id, date, description, kind, plannedCents, actualCents };
   return savePlanRecord(
     { action: 'saveFlowEntry', entry, expectedRevision: revision },
     id,
+    date.slice(0, 7),
   );
 }
 
 export async function deleteFlowEntry({
   id,
+  date,
   revision,
-}: FlowEntry): Promise<void> {
+}: FlowEntry): Promise<FlowMonth | null> {
   if (!revision)
     throw new FlowPlannerError(
       'Refresh the month to confirm the entry before deleting it.',
       'CONFLICT',
     );
-  await savePlanRecord(
+  return savePlanRecord(
     { action: 'deleteFlowEntry', id, expectedRevision: revision },
     id,
+    date.slice(0, 7),
   );
 }

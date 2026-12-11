@@ -58,6 +58,7 @@ interface GoalTransferDraft {
 interface FinanceContextType {
   isLoading: boolean;
   isSyncing: boolean;
+  isSaving: boolean;
   syncStatus: SyncStatus;
   syncError: string | null;
   refreshAllFromDB: () => Promise<void>;
@@ -104,12 +105,12 @@ interface FinanceContextType {
   updateAccount: (account: Account) => Promise<void>;
   deleteAccount: (id: string) => Promise<void>;
 
-  addIncome: (income: Omit<Income, 'id'>) => Promise<void>;
+  addIncome: (income: Omit<Income, 'id'>, draftId?: string) => Promise<void>;
   updateIncome: (income: Income) => Promise<void>;
   deleteIncome: (id: string) => Promise<void>;
   markIncomeReceived: (id: string) => Promise<void>;
 
-  addExpense: (expense: Omit<Expense, 'id'>) => Promise<void>;
+  addExpense: (expense: Omit<Expense, 'id'>, draftId?: string) => Promise<void>;
   updateExpense: (expense: Expense) => Promise<void>;
   deleteExpense: (id: string) => Promise<void>;
   markExpensePaid: (id: string) => Promise<void>;
@@ -299,7 +300,9 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({
 
   // Loading and Sync States
   const [isLoading, setIsLoading] = useState(false);
-  const [isSyncing, setIsSyncing] = useState(false);
+  const [isReading, setIsReading] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const isSyncing = isReading || isSaving;
   const [syncStatus, setSyncStatus] = useState<SyncStatus>('idle');
   const [syncError, setSyncError] = useState<string | null>(null);
 
@@ -308,9 +311,19 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({
     {}
   );
   const fetchedStoresRef = useRef<Set<db.StoreName>>(new Set());
-  const mutationCount = useRef(0);
+  const activeWrites = useRef(new Map<db.StoreName, number>());
+  const syncFailed = useRef(false);
   const loadQueue = useRef<Promise<void>>(Promise.resolve());
   const inFlightStoresRef = useRef<Set<db.StoreName>>(new Set());
+
+  // Concurrent reads and saves share the status indicator. Keep any failure
+  // visible until a fresh request starts after the group has finished.
+  const beginSync = useCallback(() => {
+    if (activeWrites.current.size || inFlightStoresRef.current.size) return;
+    syncFailed.current = false;
+    setSyncStatus('syncing');
+    setSyncError(null);
+  }, []);
 
   // Applies fetched sheet data directly, fully replacing state even when a sheet is empty
   const applyStoreData = useCallback((storeName: db.StoreName, data: any[]) => {
@@ -388,6 +401,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({
 
         if (storesToFetch.length === 0) return;
 
+        beginSync();
         // Mark stores as in-flight immediately to prevent concurrent re-fetches
         storesToFetch.forEach((s) => inFlightStoresRef.current.add(s));
 
@@ -398,23 +412,19 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({
           });
           return next;
         });
-        setIsSyncing(true);
-        setSyncStatus('syncing');
+        setIsReading(true);
 
         try {
           const snapshot = await db.getStoresBatch(storesToFetch);
-          // React batches these updates: no intermediate partial account totals.
-          if (mutationCount.current !== 0)
-            throw new Error(
-              'A save is in progress. Refresh after it finishes.'
-            );
           storesToFetch.forEach((store) => {
-            applyStoreData(store, snapshot[store] || []);
+            // An active writer will publish the latest confirmed cache for its
+            // store. Other tables can finish loading while a save is pending.
+            if (!activeWrites.current.has(store)) applyStoreData(store, snapshot[store] || []);
             fetchedStoresRef.current.add(store);
           });
-          setSyncStatus('synced');
-          setSyncError(null);
+          if (!syncFailed.current) setSyncStatus('synced');
         } catch (err: any) {
+          syncFailed.current = true;
           console.warn('[GAS] Load page data error:', err);
           setSyncStatus('error');
           setSyncError(err.message || 'Failed to sync with Google Sheets');
@@ -429,14 +439,14 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({
             });
             return next;
           });
-          setIsSyncing(false);
+          setIsReading(false);
           setIsLoading(false);
         }
       });
       loadQueue.current = run.catch(() => {});
       return run;
     },
-    [applyStoreData]
+    [applyStoreData, beginSync]
   );
 
   // Refresh all stores or current active page
@@ -520,32 +530,40 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({
 
   // Helper for background mutation sync with optimistic local state
   const runMutationWithSync = async <T,>(
+    affected: db.StoreName | readonly db.StoreName[],
     operation: () => Promise<T>
   ): Promise<T> => {
-    mutationCount.current++;
-    setIsSyncing(true);
-    setSyncStatus('syncing');
+    const stores = typeof affected === 'string' ? [affected] : affected;
+    beginSync();
+    for (const store of stores) {
+      activeWrites.current.set(store, (activeWrites.current.get(store) || 0) + 1);
+    }
+    setIsSaving(true);
     try {
       const res = await operation();
-      for (const store of db.STORES) {
+      for (const store of stores) {
         const confirmed = db.getCachedStore<any>(store);
         if (confirmed) applyStoreData(store, confirmed);
       }
-      setSyncStatus('synced');
-      setSyncError(null);
+      if (!syncFailed.current) setSyncStatus('synced');
       return res;
     } catch (err: any) {
+      syncFailed.current = true;
       console.warn('[GAS Mutation Warning]:', err);
       setSyncStatus('error');
       setSyncError(err.message || 'Failed to sync with Google Sheets');
-      for (const store of db.STORES) {
+      for (const store of stores) {
         const committed = db.getCachedStore<any>(store);
         applyStoreData(store, committed || []);
       }
       throw err;
     } finally {
-      mutationCount.current--;
-      setIsSyncing(mutationCount.current > 0);
+      for (const store of stores) {
+        const remaining = (activeWrites.current.get(store) || 1) - 1;
+        if (remaining) activeWrites.current.set(store, remaining);
+        else activeWrites.current.delete(store);
+      }
+      setIsSaving(activeWrites.current.size > 0);
     }
   };
 
@@ -604,7 +622,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({
       createdAt: localDate(),
     };
     setAccounts((prev) => [...prev, newAcc]);
-    await runMutationWithSync(async () => {
+    await runMutationWithSync('accounts', async () => {
       const saved = await db.putItemInStore('accounts', newAcc);
       if (saved && saved.id && saved.id !== tempId) {
         newAcc = saved;
@@ -616,39 +634,28 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const updateAccount = async (account: Account) => {
     setAccounts((prev) => prev.map((a) => (a.id === account.id ? account : a)));
-    await runMutationWithSync(() => db.putItemInStore('accounts', account));
+    await runMutationWithSync('accounts', () => db.putItemInStore('accounts', account));
   };
 
   const deleteAccount = async (id: string) => {
     setAccounts((prev) => prev.filter((a) => a.id !== id));
-    await runMutationWithSync(() => db.deleteItemFromStore('accounts', id));
+    await runMutationWithSync('accounts', () => db.deleteItemFromStore('accounts', id));
   };
 
   // Income
-  const addIncome = async (data: Omit<Income, 'id'>) => {
-    const tempId = `inc-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`;
-    let newInc: Income = {
-      ...data,
-      id: tempId,
-    };
-    setIncomes((prev) => [newInc, ...prev]);
-    await runMutationWithSync(async () => {
-      const saved = await db.putItemInStore('incomes', newInc);
-      if (saved && saved.id && saved.id !== tempId) {
-        newInc = saved;
-        setIncomes((prev) => prev.map((i) => (i.id === tempId ? saved : i)));
-      }
-    });
+  const addIncome = async (data: Omit<Income, 'id'>, draftId?: string) => {
+    const entry = { ...data, id: draftId ?? `inc-${crypto.randomUUID()}` };
+    await runMutationWithSync('incomes', () => db.putItemInStore('incomes', entry));
   };
 
   const updateIncome = async (income: Income) => {
     setIncomes((prev) => prev.map((i) => (i.id === income.id ? income : i)));
-    await runMutationWithSync(() => db.putItemInStore('incomes', income));
+    await runMutationWithSync('incomes', () => db.putItemInStore('incomes', income));
   };
 
   const deleteIncome = async (id: string) => {
     setIncomes((prev) => prev.filter((i) => i.id !== id));
-    await runMutationWithSync(() => db.deleteItemFromStore('incomes', id));
+    await runMutationWithSync('incomes', () => db.deleteItemFromStore('incomes', id));
   };
 
   const markIncomeReceived = async (id: string) => {
@@ -664,30 +671,19 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({
   };
 
   // Expenses
-  const addExpense = async (data: Omit<Expense, 'id'>) => {
-    const tempId = `exp-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`;
-    let newExp: Expense = {
-      ...data,
-      id: tempId,
-    };
-    setExpenses((prev) => [newExp, ...prev]);
-    await runMutationWithSync(async () => {
-      const saved = await db.putItemInStore('expenses', newExp);
-      if (saved && saved.id && saved.id !== tempId) {
-        newExp = saved;
-        setExpenses((prev) => prev.map((e) => (e.id === tempId ? saved : e)));
-      }
-    });
+  const addExpense = async (data: Omit<Expense, 'id'>, draftId?: string) => {
+    const entry = { ...data, id: draftId ?? `exp-${crypto.randomUUID()}` };
+    await runMutationWithSync('expenses', () => db.putItemInStore('expenses', entry));
   };
 
   const updateExpense = async (expense: Expense) => {
     setExpenses((prev) => prev.map((e) => (e.id === expense.id ? expense : e)));
-    await runMutationWithSync(() => db.putItemInStore('expenses', expense));
+    await runMutationWithSync('expenses', () => db.putItemInStore('expenses', expense));
   };
 
   const deleteExpense = async (id: string) => {
     setExpenses((prev) => prev.filter((e) => e.id !== id));
-    await runMutationWithSync(() => db.deleteItemFromStore('expenses', id));
+    await runMutationWithSync('expenses', () => db.deleteItemFromStore('expenses', id));
   };
 
   const markExpensePaid = async (id: string) => {
@@ -712,7 +708,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({
       startDate,
     };
     setEmis((prev) => [...prev, newEmi]);
-    await runMutationWithSync(async () => {
+    await runMutationWithSync('emis', async () => {
       const saved = await db.putItemInStore('emis', newEmi);
       if (saved && saved.id && saved.id !== tempId) {
         newEmi = saved;
@@ -735,7 +731,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const updateEmi = async (emi: EmiLoan) => {
     setEmis((prev) => prev.map((e) => (e.id === emi.id ? emi : e)));
-    await runMutationWithSync(() => db.putItemInStore('emis', emi));
+    await runMutationWithSync('emis', () => db.putItemInStore('emis', emi));
   };
 
   const deleteEmi = async (id: string) => {
@@ -743,7 +739,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({
     const relatedPayments = emiPayments.filter((p) => p.loanId === id);
     setEmiPayments((prev) => prev.filter((p) => p.loanId !== id));
 
-    await runMutationWithSync(async () => {
+    await runMutationWithSync(['emis', 'emiPayments'], async () => {
       await db.deleteItemFromStore('emis', id);
       for (const p of relatedPayments) {
         await db.deleteItemFromStore('emiPayments', p.id);
@@ -781,7 +777,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({
       setEmiPayments((prev) =>
         prev.map((p) => (p.id === existingPayment.id ? updatedPayment : p))
       );
-      await runMutationWithSync(() =>
+      await runMutationWithSync('emiPayments', () =>
         db.putItemInStore('emiPayments', updatedPayment)
       );
     } else {
@@ -803,7 +799,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({
       };
 
       setEmiPayments((prev) => [...prev, newPayment]);
-      await runMutationWithSync(async () => {
+      await runMutationWithSync('emiPayments', async () => {
         const saved = await db.putItemInStore('emiPayments', newPayment);
         if (saved && saved.id && saved.id !== tempId) {
           newPayment = saved;
@@ -832,7 +828,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({
       setEmiPayments((prev) =>
         prev.map((p) => (p.id === existingPayment.id ? updatedPayment : p))
       );
-      await runMutationWithSync(() =>
+      await runMutationWithSync('emiPayments', () =>
         db.putItemInStore('emiPayments', updatedPayment)
       );
     } else {
@@ -853,7 +849,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({
         accountId: targetLoan.accountId,
       };
       setEmiPayments((prev) => [...prev, newPayment]);
-      await runMutationWithSync(() =>
+      await runMutationWithSync('emiPayments', () =>
         db.putItemInStore('emiPayments', newPayment)
       );
     }
@@ -863,7 +859,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({
     setEmiPayments((prev) =>
       prev.map((p) => (p.id === payment.id ? payment : p))
     );
-    await runMutationWithSync(() => db.putItemInStore('emiPayments', payment));
+    await runMutationWithSync('emiPayments', () => db.putItemInStore('emiPayments', payment));
   };
 
   // Transfers
@@ -874,7 +870,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({
       id: tempId,
     };
     setTransfers((prev) => [newTr, ...prev]);
-    await runMutationWithSync(async () => {
+    await runMutationWithSync('transfers', async () => {
       const saved = await db.putItemInStore('transfers', newTr);
       if (saved && saved.id && saved.id !== tempId) {
         newTr = saved;
@@ -887,12 +883,12 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({
     setTransfers((prev) =>
       prev.map((t) => (t.id === transfer.id ? transfer : t))
     );
-    await runMutationWithSync(() => db.putItemInStore('transfers', transfer));
+    await runMutationWithSync('transfers', () => db.putItemInStore('transfers', transfer));
   };
 
   const deleteTransfer = async (id: string) => {
     setTransfers((prev) => prev.filter((t) => t.id !== id));
-    await runMutationWithSync(() => db.deleteItemFromStore('transfers', id));
+    await runMutationWithSync('transfers', () => db.deleteItemFromStore('transfers', id));
   };
 
   // Credit Cards
@@ -903,7 +899,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({
       id: tempId,
     };
     setCreditCards((prev) => [...prev, newCard]);
-    await runMutationWithSync(async () => {
+    await runMutationWithSync('creditCards', async () => {
       const saved = await db.putItemInStore('creditCards', newCard);
       if (saved && saved.id && saved.id !== tempId) {
         newCard = saved;
@@ -916,12 +912,12 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const updateCreditCard = async (card: CreditCard) => {
     setCreditCards((prev) => prev.map((c) => (c.id === card.id ? card : c)));
-    await runMutationWithSync(() => db.putItemInStore('creditCards', card));
+    await runMutationWithSync('creditCards', () => db.putItemInStore('creditCards', card));
   };
 
   const deleteCreditCard = async (id: string) => {
     setCreditCards((prev) => prev.filter((c) => c.id !== id));
-    await runMutationWithSync(() => db.deleteItemFromStore('creditCards', id));
+    await runMutationWithSync('creditCards', () => db.deleteItemFromStore('creditCards', id));
   };
 
   const addCreditCardBill = async (data: Omit<CreditCardBill, 'id'>) => {
@@ -931,7 +927,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({
       id: tempId,
     };
     setCreditCardBills((prev) => [newBill, ...prev]);
-    await runMutationWithSync(async () => {
+    await runMutationWithSync('creditCardBills', async () => {
       const saved = await db.putItemInStore('creditCardBills', newBill);
       if (saved && saved.id && saved.id !== tempId) {
         newBill = saved;
@@ -950,7 +946,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({
     const bill = creditCardBills.find((b) => b.id === billId);
     if (!bill) throw new Error('Bill not found. Refresh and try again.');
     const updated = applyBillPayment(bill, amount, paymentDate);
-    await runMutationWithSync(async () => {
+    await runMutationWithSync('creditCardBills', async () => {
       await db.putItemInStore('creditCardBills', updated);
       setCreditCardBills((prev) =>
         prev.map((b) => (b.id === billId ? updated : b))
@@ -972,7 +968,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({
       ...data,
       id: `goal-${crypto.randomUUID()}`,
     };
-    await runMutationWithSync(() => db.putItemInStore('savingsGoals', newGoal));
+    await runMutationWithSync('savingsGoals', () => db.putItemInStore('savingsGoals', newGoal));
   };
 
   const updateSavingsGoal = async (goal: SavingsGoal) => {
@@ -981,11 +977,11 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({
     if (goal.linkedAccountId !== currentGoal.linkedAccountId) {
       assertGoalAccountAvailable(goal.linkedAccountId);
     }
-    await runMutationWithSync(() => db.putItemInStore('savingsGoals', goal));
+    await runMutationWithSync('savingsGoals', () => db.putItemInStore('savingsGoals', goal));
   };
 
   const deleteSavingsGoal = async (id: string) => {
-    await runMutationWithSync(() => db.deleteItemFromStore('savingsGoals', id));
+    await runMutationWithSync('savingsGoals', () => db.deleteItemFromStore('savingsGoals', id));
   };
 
   const contributeToGoal = async (
@@ -1019,7 +1015,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({
       status: 'Completed',
       savingsGoalId: currentGoal.id,
     };
-    await runMutationWithSync(async () => {
+    await runMutationWithSync('transfers', async () => {
       const saved = await db.putItemInStore('transfers', contribution, true);
       if (
         saved.savingsGoalId !== contribution.savingsGoalId ||
@@ -1041,7 +1037,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({
       id: tempId,
     };
     setRecurringBills((prev) => [...prev, newBill]);
-    await runMutationWithSync(async () => {
+    await runMutationWithSync('recurringBills', async () => {
       const saved = await db.putItemInStore('recurringBills', newBill);
       if (saved && saved.id && saved.id !== tempId) {
         newBill = saved;
@@ -1054,12 +1050,12 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const updateRecurringBill = async (bill: RecurringBill) => {
     setRecurringBills((prev) => prev.map((b) => (b.id === bill.id ? bill : b)));
-    await runMutationWithSync(() => db.putItemInStore('recurringBills', bill));
+    await runMutationWithSync('recurringBills', () => db.putItemInStore('recurringBills', bill));
   };
 
   const deleteRecurringBill = async (id: string) => {
     setRecurringBills((prev) => prev.filter((b) => b.id !== id));
-    await runMutationWithSync(() =>
+    await runMutationWithSync('recurringBills', () =>
       db.deleteItemFromStore('recurringBills', id)
     );
   };
@@ -1070,7 +1066,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({
 
     const updated = setRecurringRenewalStatus(bill, month, status);
     if (updated !== bill) {
-      await runMutationWithSync(() => db.putItemInStore('recurringBills', updated));
+      await runMutationWithSync('recurringBills', () => db.putItemInStore('recurringBills', updated));
     }
   };
 
@@ -1082,7 +1078,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({
       id: tempId,
     };
     setTaxSavings((prev) => [...prev, newItem]);
-    await runMutationWithSync(async () => {
+    await runMutationWithSync('taxSavings', async () => {
       const saved = await db.putItemInStore('taxSavings', newItem);
       if (saved && saved.id && saved.id !== tempId) {
         newItem = saved;
@@ -1093,12 +1089,12 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const updateTaxSaving = async (item: TaxSavingItem) => {
     setTaxSavings((prev) => prev.map((t) => (t.id === item.id ? item : t)));
-    await runMutationWithSync(() => db.putItemInStore('taxSavings', item));
+    await runMutationWithSync('taxSavings', () => db.putItemInStore('taxSavings', item));
   };
 
   const deleteTaxSaving = async (id: string) => {
     setTaxSavings((prev) => prev.filter((t) => t.id !== id));
-    await runMutationWithSync(() => db.deleteItemFromStore('taxSavings', id));
+    await runMutationWithSync('taxSavings', () => db.deleteItemFromStore('taxSavings', id));
   };
 
   // Budgets
@@ -1112,7 +1108,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({
       setBudgetCategories((prev) =>
         prev.map((b) => (b.id === existing.id ? updated : b))
       );
-      await runMutationWithSync(() =>
+      await runMutationWithSync('budgetCategories', () =>
         db.putItemInStore('budgetCategories', updated)
       );
     } else {
@@ -1122,7 +1118,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({
         monthlyLimit: limit,
       };
       setBudgetCategories((prev) => [...prev, newCat]);
-      await runMutationWithSync(() =>
+      await runMutationWithSync('budgetCategories', () =>
         db.putItemInStore('budgetCategories', newCat)
       );
     }
@@ -1151,10 +1147,10 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({
 
     const netWorth = totalAssets - totalLiabilities;
 
+    const previous = netWorthSnapshots.find((p) => p.month === selectedMonth);
     const snapshot: NetWorthSnapshot = {
-      id:
-        netWorthSnapshots.find((p) => p.month === selectedMonth)?.id ||
-        `nw-${selectedMonth}`,
+      ...previous,
+      id: previous?.id || `nw-${selectedMonth}`,
       month: selectedMonth,
       date: localDate(),
       totalAssets,
@@ -1177,7 +1173,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({
         a.month.localeCompare(b.month)
       );
     });
-    await runMutationWithSync(() =>
+    await runMutationWithSync('netWorthSnapshots', () =>
       db.putItemInStore('netWorthSnapshots', snapshot)
     );
   };
@@ -1186,13 +1182,13 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({
   const loadSampleDataset = async () => {
     setIsLoading(true);
     const sample = getSampleDatabase();
-    await runMutationWithSync(() => db.importDatabase(sample));
+    await runMutationWithSync(db.STORES, () => db.importDatabase(sample));
     await refreshAllFromDB();
   };
 
   const resetToEmpty = async () => {
     setIsLoading(true);
-    await runMutationWithSync(() => db.clearAllDatabaseData());
+    await runMutationWithSync(db.STORES, () => db.clearAllDatabaseData());
     setAccounts([]);
     setIncomes([]);
     setExpenses([]);
@@ -1217,7 +1213,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({
     setIsLoading(true);
     try {
       const parsed = JSON.parse(jsonString);
-      await runMutationWithSync(() => db.importDatabase(parsed));
+      await runMutationWithSync(db.STORES, () => db.importDatabase(parsed));
       await refreshAllFromDB();
     } finally {
       setIsLoading(false);
@@ -1229,6 +1225,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({
       value={{
         isLoading,
         isSyncing,
+        isSaving,
         syncStatus,
         syncError,
         refreshAllFromDB,

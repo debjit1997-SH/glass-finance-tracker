@@ -46,6 +46,12 @@ const response = (data) => ({
   status: 200,
   text: async () => (typeof data === 'string' ? data : JSON.stringify(data)),
 });
+const confirmedSave = (row, revision) => response({
+  success: true,
+  id: row.id,
+  row: { ...row, _revision: revision },
+  revision,
+});
 const baseBill = {
   id: 'ccb-test',
   cardId: 'cc-test',
@@ -175,17 +181,22 @@ test('a recurring status writes only the existing Notes field when the next date
     _revision: 'before-status',
   };
   const updates = [];
+  let reads = 0;
   global.fetch = async (_, options) => {
-    if (options.method === 'GET') return response([row]);
+    if (options.method === 'GET') {
+      reads++;
+      return response([row]);
+    }
     const update = JSON.parse(options.body);
     updates.push(update);
     row = { ...row, ...update.row, _revision: 'after-status' };
-    return response({ success: true, row, revision: row._revision });
+    return confirmedSave(row, row._revision);
   };
 
   const [legacy] = await db.getAllFromStore('recurringBills');
   const updated = renewals.setRecurringRenewalStatus(legacy, '2026-01', 'Unpaid');
   const saved = await db.putItemInStore('recurringBills', updated);
+  assert.equal(reads, 1);
   assert.equal(updates.length, 1);
   assert.equal(updates[0].sheet, 'Recurring Bills');
   assert.equal(updates[0].expectedRevision, 'before-status');
@@ -366,80 +377,122 @@ test('shared legacy card sheet is separated into card and bill rows', async () =
   );
 });
 test('failed create and delete leave local cache unchanged', async () => {
-  db.setCachedStore('expenses', [{ id: 'keep' }]);
-  global.fetch = async (_, options) =>
-    options?.method === 'GET'
-      ? response([])
-      : response({ success: false, error: 'denied' });
-  await assert.rejects(
-    db.putItemInStore('expenses', { id: 'new', name: 'New' })
-  );
-  assert.deepEqual(db.getCachedStore('expenses'), [{ id: 'keep' }]);
-  await assert.rejects(db.deleteItemFromStore('expenses', 'keep'));
-  assert.deepEqual(db.getCachedStore('expenses'), [{ id: 'keep' }]);
-});
-test('create-only recurring entry never overwrites an already-paid entry', async () => {
-  let posts = 0;
+  const initial = [{ id: 'keep', _revision: 'confirmed-before-failure' }];
+  db.setCachedStore('expenses', initial);
+  const methods = [];
   global.fetch = async (_, options) => {
-    if (options.method === 'POST') posts++;
-    return response([
-      {
-        id: 'recurring-r1-2026-01',
-        Name: 'Rent',
-        Status: 'Paid',
-        ActualAmount: 100,
-      },
-    ]);
+    methods.push(options.method);
+    return response({ success: false, error: 'denied' });
+  };
+  await assert.rejects(
+    db.putItemInStore('expenses', { id: 'new', name: 'New' }), /denied/
+  );
+  await assert.rejects(db.deleteItemFromStore('expenses', 'keep'), /denied/);
+  assert.deepEqual(methods, ['POST', 'POST']);
+  assert.deepEqual(db.getCachedStore('expenses'), initial);
+});
+test('creating a regular record uses one POST and caches the confirmed row', async () => {
+  db.setCachedStore('expenses', []);
+  const methods = [];
+  global.fetch = async (_, options) => {
+    methods.push(options.method);
+    const payload = JSON.parse(options.body);
+    assert.equal(payload.action, 'create');
+    assert.equal(payload.expectedRevision, undefined);
+    return confirmedSave({ ...payload.row, Name: 'Confirmed purchase' }, 'created');
+  };
+  const saved = await db.putItemInStore('expenses', { id: 'one-post', name: 'Purchase' });
+  assert.deepEqual(methods, ['POST']);
+  assert.equal(saved.name, 'Confirmed purchase');
+  assert.deepEqual(db.getCachedStore('expenses'), [saved]);
+});
+test('create-only recurring entry asks the server to return an existing paid row', async () => {
+  db.setCachedStore('expenses', []);
+  const methods = [];
+  global.fetch = async (_, options) => {
+    methods.push(options.method);
+    const payload = JSON.parse(options.body);
+    assert.equal(payload.action, 'create');
+    assert.equal(payload.createOnly, true);
+    assert.equal(payload.expectedRevision, undefined);
+    return confirmedSave({ id: payload.id, Name: 'Rent', Status: 'Paid', ActualAmount: 100 }, 'already-paid');
   };
   const entry = await db.putItemInStore(
     'expenses',
     { id: 'recurring-r1-2026-01', name: 'Rent', status: 'Pending' },
     true
   );
-  assert.equal(posts, 0);
+  assert.deepEqual(methods, ['POST']);
   assert.equal(entry.status, 'Paid');
+  assert.equal(entry._revision, 'already-paid');
+  assert.deepEqual(db.getCachedStore('expenses'), [entry]);
 });
-test('update sends only mapped fields with the expected revision', async () => {
+test('update sends one POST with changed mapped fields and the expected revision', async () => {
+  const row = { id: 'a', Name: 'Old', Notes: 'Keep', Custom: 'Keep', _revision: 'rev-1' };
+  const [existing] = await db.getAllFromStore('accounts', [row]);
+  const methods = [];
   let payload;
-  db.setCachedStore('accounts', [{ id: 'a', _revision: 'rev-1' }]);
   global.fetch = async (_, options) => {
-    if (options.method === 'GET')
-      return response([
-        {
-          id: 'a',
-          Name: 'Old',
-          Notes: 'Keep',
-          Custom: 'keep',
-          _revision: 'rev-1',
-        },
-      ]);
+    methods.push(options.method);
     payload = JSON.parse(options.body);
-    return response({ success: true, id: 'a', revision: 'rev-2' });
+    return confirmedSave({ ...row, ...payload.row }, 'rev-2');
   };
   await db.putItemInStore('accounts', {
-    id: 'a',
+    ...existing,
     name: 'New',
     openingBalance: 100,
-    type: 'bank',
-    createdAt: '2026-01-01',
   });
-  assert.equal(payload.row.Notes, undefined);
-  assert.equal(payload.row.Custom, undefined);
+  assert.deepEqual(methods, ['POST']);
+  assert.equal(payload.action, 'update');
+  assert.deepEqual(payload.row, { id: row.id, Name: 'New', OpeningBalance: 100 });
   assert.equal(payload.expectedRevision, 'rev-1');
-  assert.equal(db.getCachedStore('accounts')[0]._revision, 'rev-2');
+  const [saved] = db.getCachedStore('accounts');
+  assert.equal(saved._revision, 'rev-2');
+  assert.equal(saved.createdAt, '');
 });
-test('stale client cannot overwrite a changed record', async () => {
-  let posts = 0;
-  db.setCachedStore('accounts', [{ id: 'a', _revision: 'old' }]);
+test('stale client updates fail with the server conflict and preserve the cache', async () => {
+  const initial = [{ id: 'a', _revision: 'old' }];
+  db.setCachedStore('accounts', initial);
+  const methods = [];
   global.fetch = async (_, options) => {
-    if (options.method === 'POST') posts++;
-    return response([{ id: 'a', Name: 'Changed', _revision: 'new' }]);
+    methods.push(options.method);
+    const payload = JSON.parse(options.body);
+    assert.equal(payload.action, 'update');
+    assert.equal(payload.expectedRevision, 'old');
+    return {
+      ok: false,
+      status: 409,
+      json: async () => ({ error: 'Record changed. Refresh before saving.' }),
+    };
   };
   await assert.rejects(
-    db.putItemInStore('accounts', { id: 'a', name: 'Stale' }),
+    db.putItemInStore('accounts', { id: 'a', name: 'Stale', _revision: 'old' }),
     /Refresh/
   );
-  assert.equal(posts, 0);
+  assert.deepEqual(methods, ['POST']);
+  assert.deepEqual(db.getCachedStore('accounts'), initial);
+});
+test('a caller cannot borrow the revision from a newer cached edit', async () => {
+  db.setCachedStore('accounts', [{ id: 'a', _revision: 'new' }]);
+  let calls = 0;
+  global.fetch = async () => { calls++; };
+  await assert.rejects(db.putItemInStore('accounts', { id: 'a', _revision: 'old' }), /Refresh/);
+  assert.equal(calls, 0);
+});
+test('a same-ID create with different values cannot overwrite a cached row', async () => {
+  const original = [{ id: 'a', name: 'Existing', _revision: 'current' }];
+  db.setCachedStore('accounts', original);
+  const methods = [];
+  global.fetch = async (_, options) => {
+    methods.push(options.method);
+    const body = JSON.parse(options.body);
+    assert.equal(body.action, 'create');
+    assert.equal(body.expectedRevision, undefined);
+    return response({ success: false, error: 'This ID already exists with different data.' });
+  };
+  await assert.rejects(db.putItemInStore('accounts', { id: 'a', name: 'Different' }), /already exists/);
+  assert.deepEqual(methods, ['POST']);
+  assert.deepEqual(db.getCachedStore('accounts'), original);
 });
 test('reset and bulk import cannot modify live records', async () => {
   let calls = 0;
@@ -455,34 +508,118 @@ test('reset and bulk import cannot modify live records', async () => {
 
 test('two concurrent saves preserve both confirmed records in the cache', async () => {
   db.setCachedStore('expenses', []);
-  global.fetch = async (_, options) => options.method === 'GET'
-    ? response([])
-    : response({ success: true, revision: 'saved' });
+  const methods = [];
+  global.fetch = async (_, options) => {
+    methods.push(options.method);
+    const { row } = JSON.parse(options.body);
+    return confirmedSave(row, `saved-${row.id}`);
+  };
   await Promise.all(['first', 'second'].map(id => db.putItemInStore('expenses', { id, name: id })));
+  assert.deepEqual(methods, ['POST', 'POST']);
   assert.deepEqual(db.getCachedStore('expenses').map(row => row.id).sort(), ['first', 'second']);
+});
+
+test('an earlier save response does not replace a newer confirmed cached row', async () => {
+  const row = { id: 'same-row', Name: 'Before', _revision: 'r1' };
+  const [existing] = await db.getAllFromStore('accounts', [row]);
+  let resolveSave;
+  global.fetch = () => new Promise((resolve) => { resolveSave = resolve; });
+  const saving = db.putItemInStore('accounts', { ...existing, name: 'First edit' });
+  await db.getAllFromStore('accounts', [{ ...row, Name: 'Later edit', _revision: 'r3' }]);
+  resolveSave(confirmedSave({ ...row, Name: 'First edit' }, 'r2'));
+  await saving;
+  assert.equal(db.getCachedStore('accounts')[0]._revision, 'r3');
+  assert.equal(db.getCachedStore('accounts')[0].name, 'Later edit');
 });
 
 test('editing a legacy goal note preserves blank mapped columns and unrelated cells', async () => {
   const row = { id: 'legacy', GoalName: 'Trip', CurrentSaved: 150, category: '', Notes: 'Before', Custom: 'Keep', _revision: 'v1' };
-  const goal = db.mapSheetRowToEntity('savingsGoals', row);
+  const [goal] = await db.getAllFromStore('savingsGoals', [row]);
+  const methods = [];
   let payload;
   global.fetch = async (_, options) => {
-    if (options.method === 'GET') return response([row]);
+    methods.push(options.method);
     payload = JSON.parse(options.body);
-    return response({ success: true, row: { ...row, ...payload.row }, revision: 'v2' });
+    return confirmedSave({ ...row, ...payload.row }, 'v2');
   };
-  await db.putItemInStore('savingsGoals', { ...goal, _revision: 'v1', notes: 'After' });
+  await db.putItemInStore('savingsGoals', { ...goal, notes: 'After' });
+  assert.deepEqual(methods, ['POST']);
   assert.deepEqual(payload.row, { id: row.id, Notes: 'After' });
 });
 
 test('a stale edit cannot recreate a missing Sheet row', async () => {
-  let posts = 0;
+  const [bill] = await db.getAllFromStore('recurringBills', [{ id: 'absent', Name: 'Bill', _revision: 'v1' }]);
+  const methods = [];
   global.fetch = async (_, options) => {
-    if (options.method === 'POST') posts++;
-    return response([]);
+    methods.push(options.method);
+    const body = JSON.parse(options.body);
+    assert.equal(body.action, 'update');
+    assert.equal(body.expectedRevision, 'v1');
+    return response({ success: false, error: 'Row not found. Refresh before retrying.' });
   };
-  await assert.rejects(db.putItemInStore('recurringBills', { id: 'absent', _revision: 'v1' }), /Refresh/);
-  assert.equal(posts, 0);
+  await assert.rejects(db.putItemInStore('recurringBills', { ...bill, name: 'Modified' }), /Refresh/);
+  assert.deepEqual(methods, ['POST']);
+});
+
+test('unverified cached records and revisionless edits fail before sending any request', async () => {
+  db.setCachedStore('accounts', [{ id: 'legacy-unverified' }]);
+  db.setCachedStore('savingsGoals', []);
+  let calls = 0;
+  global.fetch = async () => { calls++; };
+  await assert.rejects(db.putItemInStore('accounts', { id: 'legacy-unverified', name: 'Edit' }), /Refresh/);
+  await assert.rejects(db.putItemInStore('accounts', { id: 'unknown', _revision: undefined }), /Refresh/);
+  await assert.rejects(db.putItemInStore('savingsGoals', { id: 'previously-loaded', _revision: 'v1' }), /original fields/);
+  assert.equal(calls, 0);
+});
+
+test('a recomputed snapshot updates only with the corresponding confirmed revision', async () => {
+  const row = { id: 'nw-2026-09', Date: '2026-09-15', month: '2026-09', TotalAssets: 500, _revision: 'snapshot-v1' };
+  await db.getAllFromStore('netWorthSnapshots', [row]);
+  const requests = [];
+  global.fetch = async (_, options) => {
+    requests.push({ method: options.method, ...JSON.parse(options.body) });
+    return confirmedSave({ ...row, ...requests[0].row }, 'snapshot-v2');
+  };
+  await db.putItemInStore('netWorthSnapshots', { id: row.id, date: row.Date, month: row.month, totalAssets: 550 });
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].method, 'POST');
+  assert.equal(requests[0].action, 'update');
+  assert.equal(requests[0].expectedRevision, 'snapshot-v1');
+  assert.equal(db.getCachedStore('netWorthSnapshots')[0].totalAssets, 550);
+});
+
+test('a partial or mismatched confirmation does not change the cache', async () => {
+  const previous = [{ id: 'old', _revision: 'r1' }];
+  db.setCachedStore('expenses', previous);
+  for (const reply of [
+    response({ success: true, id: 'pending', revision: 'unverified' }),
+    confirmedSave({ id: 'some-other-record' }, 'r2'),
+    response({ success: true, id: 'pending', row: { id: 'pending', _revision: 'old-revision' }, revision: 'different' }),
+  ]) {
+    global.fetch = async () => reply;
+    await assert.rejects(db.putItemInStore('expenses', { id: 'pending', name: 'Pending save' }), /incomplete save confirmation/);
+    assert.deepEqual(db.getCachedStore('expenses'), previous);
+  }
+});
+
+test('confirmed saves stay visible when storage refuses a write and contains older data', async () => {
+  const initial = [{ id: 'older', _revision: 'r1' }];
+  db.setCachedStore('expenses', initial);
+  const storage = global.localStorage;
+  global.localStorage = { ...storage, setItem() { throw new Error('quota exceeded'); } };
+  try {
+    global.fetch = async (_, options) => confirmedSave(JSON.parse(options.body).row, 'r2');
+    const confirmed = await db.putItemInStore('expenses', { id: 'latest', name: 'Confirmed' });
+    assert.deepEqual(JSON.parse(storage.getItem('gas_cache_expenses')), initial);
+    assert.deepEqual(db.getCachedStore('expenses'), [...initial, confirmed]);
+    global.localStorage = storage;
+    db.setCachedStore('expenses', [...initial, confirmed]);
+    storage.setItem('gas_cache_expenses', JSON.stringify([{ id: 'external-refresh' }]));
+    assert.deepEqual(db.getCachedStore('expenses'), [{ id: 'external-refresh' }]);
+  } finally {
+    global.localStorage = storage;
+    db.setCachedStore('expenses', initial);
+  }
 });
 
 test('savings goal links reuse Notes and unlinking restores the original text', () => {

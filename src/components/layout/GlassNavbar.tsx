@@ -19,13 +19,20 @@ interface GlassNavbarProps {
   onOpenAddTransfer: () => void;
 }
 
+const sheetLabels = {
+  idle: 'Sync unverified',
+  syncing: 'Syncing Sheets…',
+  saving: 'Saving to Sheets…',
+  synced: 'Up to date',
+};
+
 export function GlassNavbar({
   plannerActive, onOpenNavigation, isNavigationOpen, onOpenBackup,
   onOpenAddExpense, onOpenAddIncome, onOpenAddTransfer,
 }: GlassNavbarProps) {
   const {
     selectedMonth, setSelectedMonth, prevMonth, nextMonth,
-    isSyncing, syncStatus, syncError, refreshAllFromDB, dismissSyncError,
+    isSaving, isSyncing, syncStatus, syncError, refreshAllFromDB, dismissSyncError,
   } = useFinance();
   const [showQuickMenu, setShowQuickMenu] = useState(false);
   const [showHelpModal, setShowHelpModal] = useState(false);
@@ -56,6 +63,7 @@ export function GlassNavbar({
   const [year, month] = selectedMonth.split('-').map(Number);
   const formattedMonth = new Date(year, month - 1, 1).toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
   const currentMonth = localDate().slice(0, 7);
+  const sheetState = isSaving ? 'saving' : isSyncing ? 'syncing' : syncStatus;
   const entryActions = [
     { label: 'Record expense', icon: ArrowUpRight, onOpen: onOpenAddExpense },
     { label: 'Record income', icon: ArrowDownLeft, onOpen: onOpenAddIncome },
@@ -107,27 +115,29 @@ export function GlassNavbar({
         </div>
 
         <div className="workspace-actions">
-          {!plannerActive && <div className="workspace-sync">
-            {syncStatus === 'error' ? (
+          {!plannerActive && <div className="workspace-sync" data-state={sheetState}>
+            {sheetState === 'error' ? (
               <button type="button" onClick={() => setShowHelpModal(true)} className="workspace-sync-error" aria-label="Sync needs attention">
                 <AlertTriangle size={14} aria-hidden="true" />
                 <span>Sync needs attention</span>
               </button>
             ) : (
-              <span className="workspace-sync-label" role="status">
-                <span className="workspace-sync-dot" data-synced={syncStatus === 'synced' && !isSyncing} />
-                {isSyncing ? 'Syncing Sheets…' : syncStatus === 'synced' ? 'Up to date' : 'Sync unverified'}
+              <span className="workspace-sync-label" role="status" aria-atomic="true">
+                <span className="workspace-sync-dot" aria-hidden="true" />
+                <span className="workspace-sync-text">
+                  {sheetLabels[sheetState]}
+                </span>
               </span>
             )}
             <button
               type="button"
               onClick={() => void refreshAllFromDB()}
-              disabled={isSyncing}
+              disabled={isSyncing || isSaving}
               className="workspace-icon-button"
               aria-label="Refresh from Google Sheets"
               title="Refresh from Google Sheets"
             >
-              <RefreshCw size={16} className={isSyncing ? 'animate-spin' : undefined} aria-hidden="true" />
+              <RefreshCw size={16} aria-hidden="true" />
             </button>
           </div>}
           <ThemeToggle />
